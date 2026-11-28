@@ -22,6 +22,7 @@ import type {
 import { defaultExtractorOptions } from "../options.ts";
 import type { DeclarationOwner, ProvenanceEntry } from "../provenance.ts";
 import type { OmittedIndexSignatureReason } from "../warnings.ts";
+import { isComponentMemberName } from "./component.ts";
 import type { ResolveSemanticType, ResolverContext } from "./contracts.ts";
 import { warningLocation } from "./contracts.ts";
 import { externalTypeSelectionAllowsSymbol } from "./external-type-selection.ts";
@@ -191,12 +192,32 @@ export function resolveObjectNode(
   typeNameValue: TypeName | undefined,
   sourceNode: BackendNodeReference | undefined,
   context: Context,
-  resolveType: ResolveSemanticType
+  resolveType: ResolveSemanticType,
+  describeModuleValue?: ModuleValueDescriber
 ): Extract<SemanticType, { kind: "object" }> | undefined {
   const facts = context.operations.typeFacts(type);
   if (facts.isObject !== true) return undefined;
   const candidateProperties = context.operations.propertiesOfType(type);
-  const properties = propertiesOfType(candidateProperties, type, context);
+  // The member policy is chosen before either callback runs, so `propertyCount`,
+  // `shouldInclude` and resolution all read the same member list. The export's own
+  // anonymous value takes the namespace policy only when a member could be a
+  // component; any other value keeps ordinary eligibility.
+  const namespaceMembers =
+    describeModuleValue !== undefined &&
+    sourceNode === undefined &&
+    typeNameValue === undefined &&
+    type === context.exportRoot &&
+    facts.isUnion !== true &&
+    facts.isIntersection !== true
+      ? propertiesOfType(candidateProperties, type, context, "namespace")
+      : undefined;
+  const namespace = namespaceMembers?.some((member) => isComponentCandidate(member, context))
+    ? describeModuleValue
+    : undefined;
+  const properties =
+    namespace !== undefined && namespaceMembers !== undefined
+      ? namespaceMembers
+      : propertiesOfType(candidateProperties, type, context);
   const resolveData = {
     name: typeNameValue?.name ?? "",
     propertyCount: properties.length,
@@ -298,10 +319,14 @@ export function resolveObjectNode(
     // The callback order is observable, but an anonymous compiler object still
     // has no stable semantic shape to return. Preserve callback failures while
     // avoiding a shallow object node for the default depth/count fallback.
-    if (shouldResolve !== false) {
-      for (const property of properties) includeProperty(property, context);
-    }
-    return undefined;
+    if (shouldResolve === false) return undefined;
+    // The export's own value, with no authored type node, may still be described
+    // by its members: the members the namespace policy admitted above.
+    const admitted = properties.filter((property) => includeProperty(property, context));
+    const described = namespace?.(admitted, context, resolveType);
+    if (described === undefined) return undefined;
+    recordUnrepresentedConstructSignatures(type, context);
+    return objectResult(described, typeNameValue, indexSignature, type, context, resolveType);
   }
   recordUnrepresentedConstructSignatures(type, context);
   if (shouldResolve === false)
@@ -313,43 +338,148 @@ export function resolveObjectNode(
   // the upstream fallback contract for those values; an anonymous object is
   // resolvable when it is explicitly authored in a type node or is nested
   // under another object that is already being described.
-  const resolvedProperties = includedProperties.map((property) => {
-    const info = context.operations.symbolFacts(property);
-    const propertyType = memberTypeOf(property, context.operations);
-    const docs = context.operations.documentationOfSymbol(property);
-    const declarationHandles = symbolDeclarations(info);
-    const readonly = declarationHandles.some((declaration) => isReadonlyDeclaration(declaration, context));
-    const declarationInitializer = declarationHandles
-      .map((declaration) => context.operations.nodeFacts(declaration).initializerText)
-      .find((value): value is string => value !== undefined);
-    const initializer =
-      declarationInitializer ??
-      (context.propertyDepth === 0 ? context.bindingDefaults?.get(info.name) : undefined);
-    const propertyPath =
-      context.provenancePropertyContainer === "componentProps"
-        ? componentPropSemanticPath(context.provenancePath, info.name)
-        : objectPropertySemanticPath(context.provenancePath, info.name);
-    const provenance: ProvenanceEntry = { path: propertyPath, ...declarationProvenance(info, context) };
-    if (readonly) Object.assign(provenance, { readonly: true });
-    if (initializer !== undefined) Object.assign(provenance, { defaultInitializer: initializer });
-    recordProvenance(context, provenance);
-    const result = {
-      name: info.name,
-      type: resolveType(propertyType, propertyTypeNode(property, context), property, {
-        ...context,
-        provenancePath: propertyPath,
-        provenancePropertyContainer: "object",
-        symbolStack: [...context.symbolStack, `property: ${info.name}`],
-        propertyDepth: context.propertyDepth + 1,
-      }),
-      optional:
-        info.flags.includes("optional") ||
-        declarationHandles.some((declaration) => context.operations.nodeFacts(declaration).optional === true),
-    };
-    if (docs !== undefined) Object.assign(result, { documentation: docs });
-    return result satisfies PropertyNode;
-  });
+  const resolvedProperties = includedProperties.map((property) =>
+    resolveObjectProperty(property, context, resolveType)
+  );
   return objectResult(resolvedProperties, typeNameValue, indexSignature, type, context, resolveType);
+}
+
+/**
+ * Describes the properties of the export's own anonymous value from the members
+ * the namespace policy admitted, or returns `undefined` to keep the anonymous
+ * module-value fallback. The caller attaches the value's index signature.
+ */
+export type ModuleValueDescriber = (
+  members: readonly BackendSymbolHandle[],
+  context: Context,
+  resolveType: ResolveSemanticType
+) => readonly PropertyNode[] | undefined;
+
+/**
+ * Which members an object admits. `object` is a type's ordinary member list.
+ * `namespace` is an export's own value read as a component namespace: an
+ * object-literal method counts as a member, since a component may be written
+ * as one, and an unselected dependency member never does, `render` included,
+ * since the `render` exception exists only for props.
+ */
+type MemberPolicy = "object" | "namespace";
+
+/**
+ * Resolves one admitted member as an ordinary object property: records its
+ * provenance, with the `readonly` modifier and the default initializer when its
+ * declarations or the binding defaults supply them, and resolves its type one
+ * property level deeper.
+ *
+ * @param property - The admitted property symbol.
+ * @param context - The resolver context of the object that owns the property.
+ * @param resolveType - Resolves the property's value type.
+ * @returns The property node.
+ */
+export function resolveObjectProperty(
+  property: BackendSymbolHandle,
+  context: Context,
+  resolveType: ResolveSemanticType
+): PropertyNode {
+  const info = context.operations.symbolFacts(property);
+  const propertyType = memberTypeOf(property, context.operations);
+  const propertyPath =
+    context.provenancePropertyContainer === "componentProps"
+      ? componentPropSemanticPath(context.provenancePath, info.name)
+      : objectPropertySemanticPath(context.provenancePath, info.name);
+  const declared = objectPropertyDeclaration(property, propertyPath, context);
+  recordProvenance(context, declared.provenance);
+  return objectPropertyNode(
+    property,
+    resolveType(propertyType, propertyTypeNode(property, context), property, {
+      ...context,
+      provenancePath: propertyPath,
+      provenancePropertyContainer: "object",
+      symbolStack: [...context.symbolStack, `property: ${info.name}`],
+      propertyDepth: context.propertyDepth + 1,
+    }),
+    declared.optional,
+    context
+  );
+}
+
+/** What an ordinary object property's declarations say beside its resolved type. */
+export type ObjectPropertyDeclaration = {
+  /** The provenance entry to record at the property's path. */
+  readonly provenance: ProvenanceEntry;
+  /** Whether the symbol or any declaration marks the property optional. */
+  readonly optional: boolean;
+};
+
+/**
+ * The declaration facts an ordinary object property carries beside its resolved
+ * type: its provenance entry at `propertyPath`, with the `readonly` modifier and
+ * the default initializer when the declarations or the binding defaults supply
+ * them, and whether any declaration marks it optional.
+ *
+ * @param property - The property symbol.
+ * @param propertyPath - The property's path in the final semantic model.
+ * @param context - The resolver context of the object that owns the property.
+ * @returns The provenance entry to record and the property's optionality.
+ */
+export function objectPropertyDeclaration(
+  property: BackendSymbolHandle,
+  propertyPath: SemanticPath,
+  context: Context
+): ObjectPropertyDeclaration {
+  const info = context.operations.symbolFacts(property);
+  const declarationHandles = symbolDeclarations(info);
+  const readonly = declarationHandles.some((declaration) => isReadonlyDeclaration(declaration, context));
+  const declarationInitializer = declarationHandles
+    .map((declaration) => context.operations.nodeFacts(declaration).initializerText)
+    .find((value): value is string => value !== undefined);
+  const initializer =
+    declarationInitializer ??
+    (context.propertyDepth === 0 ? context.bindingDefaults?.get(info.name) : undefined);
+  const provenance: ProvenanceEntry = { path: propertyPath, ...declarationProvenance(info, context) };
+  if (readonly) Object.assign(provenance, { readonly: true });
+  if (initializer !== undefined) Object.assign(provenance, { defaultInitializer: initializer });
+  return {
+    provenance,
+    optional:
+      info.flags.includes("optional") ||
+      declarationHandles.some((declaration) => context.operations.nodeFacts(declaration).optional === true),
+  };
+}
+
+/**
+ * The property node for an ordinary member whose type is already resolved.
+ *
+ * @param property - The property symbol.
+ * @param type - The property's resolved type.
+ * @param optional - Whether the property is optional.
+ * @param context - The resolver context of the object that owns the property.
+ * @returns The property node, with the member's documentation when it has any.
+ */
+export function objectPropertyNode(
+  property: BackendSymbolHandle,
+  type: SemanticType,
+  optional: boolean,
+  context: Context
+): PropertyNode {
+  const result: PropertyNode = { name: context.operations.symbolFacts(property).name, type, optional };
+  const docs = context.operations.documentationOfSymbol(property);
+  if (docs !== undefined) Object.assign(result, { documentation: docs });
+  return result;
+}
+
+/**
+ * Whether a member could be a component: a capitalized name and a type with at
+ * least one call signature. Recognition needs both, and this cheap check runs
+ * before any member is resolved.
+ *
+ * @param member - The member symbol.
+ * @param context - The resolver context of the object that owns the member.
+ * @returns Whether the member is worth recognizing as a component.
+ */
+export function isComponentCandidate(member: BackendSymbolHandle, context: Context): boolean {
+  if (!isComponentMemberName(context.operations.symbolFacts(member).name)) return false;
+  const type = memberTypeOf(member, context.operations);
+  return type !== undefined && context.operations.signaturesOfType(type).length > 0;
 }
 
 /**
@@ -493,12 +623,13 @@ function isReadonlyDeclaration(declaration: BackendNodeHandle, context: Context)
 function propertiesOfType(
   all: readonly BackendSymbolHandle[],
   ownerType: BackendTypeHandle,
-  context: Context
+  context: Context,
+  policy: MemberPolicy = "object"
 ): readonly BackendSymbolHandle[] {
   const seen = new Set<string>();
   return all.filter((property) => {
     const info = context.operations.symbolFacts(property);
-    if (seen.has(info.name) || !propertyEligible(property, ownerType, context)) {
+    if (seen.has(info.name) || !propertyEligible(property, ownerType, context, policy)) {
       return false;
     }
     seen.add(info.name);
@@ -534,7 +665,8 @@ function includeProperty(property: BackendSymbolHandle, context: Context): boole
 function propertyEligible(
   property: BackendSymbolHandle,
   ownerType: BackendTypeHandle,
-  context: Context
+  context: Context,
+  policy: MemberPolicy
 ): boolean {
   const info = context.operations.symbolFacts(property);
   if (info.name.startsWith("#")) return false;
@@ -556,7 +688,7 @@ function propertyEligible(
   // `isRenderProp` is the single exception owner; its rationale sits with the
   // predicate.
   if (!externalTypeSelectionAllowsSymbol(property, context.operations, context.options.externalTypes)) {
-    return isRenderProp(info.name);
+    return policy === "object" && isRenderProp(info.name);
   }
   // A class instance reached as an object must not contribute its methods:
   // they belong to the class model, not to an object's property list. Upstream
@@ -564,8 +696,12 @@ function propertyEligible(
   // (`objectTypeResolver.ts`), which excludes plain method declarations and
   // leaves method *signatures* (interfaces) in place.
   const primary = primaryDeclaration(info);
-  if (primary !== undefined && !objectMemberDeclarationKinds.has(context.operations.nodeKind(primary)))
-    return false;
+  if (primary !== undefined) {
+    const kind = context.operations.nodeKind(primary);
+    const isObjectLiteralMethod = kind === "method" && !context.operations.declaringParentIsClass(property);
+    if (!objectMemberDeclarationKinds.has(kind) && !(policy === "namespace" && isObjectLiteralMethod))
+      return false;
+  }
   if (context.operations.declaringParentIsClass(property)) {
     if (
       declarations.some((declaration) =>

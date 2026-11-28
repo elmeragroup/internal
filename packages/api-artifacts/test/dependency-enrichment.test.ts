@@ -215,3 +215,50 @@ export const ToggleGroup = { Root };
     expect(result.components[0]?.parts[0]?.props.map((prop) => prop.name)).toEqual(["children"]);
   });
 });
+
+describe("component namespaces with members that are not components (issue #43)", () => {
+  it("enriches the component parts of a namespace that also carries a hook", async () => {
+    const root = await fixture({
+      ...dependencyFiles,
+      "src/toast.tsx": `import type { ReactNode } from "react";
+import type { ToggleGroupProps } from "fixture-dependency";
+
+export type ProviderProps = Pick<ToggleGroupProps, "disabled"> & {
+  /** Toasts and the app around them. */
+  children?: ReactNode;
+};
+
+function Provider(props: ProviderProps): ReactNode {
+  return props.children;
+}
+
+/** Reads the nearest toast manager. */
+function useToastManager(): { count: number } {
+  return { count: 0 };
+}
+
+export const Toast = { Provider, useToastManager };
+`,
+    });
+    const result = await generateApiArtifacts({
+      ...options(root, [
+        {
+          slug: "toast",
+          entryFile: "src/toast.tsx",
+          exportNames: ["Toast"],
+          outputFile: "docs/toast/api.json",
+        },
+      ]),
+      includeExternalTypes: ["fixture-dependency"],
+    });
+    // The hook no longer turns `Toast` into `any`: nothing falls back, and
+    // `Toast.Provider` gains the dependency's documented prop.
+    expect(result.diagnostics).toEqual([]);
+    const provider = result.components[0]?.parts.find((part) => part.name === "Toast.Provider");
+    expect(provider?.props.map((prop) => [prop.name, prop.origin])).toEqual([
+      ["children", "declared"],
+      ["disabled", { packageName: "fixture-dependency" }],
+    ]);
+    expect(provider?.forwardedCount).toBe(0);
+  });
+});

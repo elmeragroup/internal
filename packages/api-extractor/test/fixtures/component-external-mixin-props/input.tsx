@@ -1,3 +1,4 @@
+import { renderDefaults } from "@fixture/render";
 import type { ComponentProps } from "@fixture/render";
 import type { Variants } from "@fixture/variants";
 import type * as React from "react";
@@ -19,6 +20,9 @@ export function Widget(props: WidgetProps): React.ReactElement {
 
 /** A component object whose only member is the widget above. */
 export const Toolkit = { Widget };
+
+/** A component object with a dependency-owned `render` value spread into it. */
+export const SpreadToolkit = { Widget, ...renderDefaults };
 
 export type LabelledWidgetProps =
   | (WidgetProps & {

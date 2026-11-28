@@ -1,83 +1,185 @@
-import type { BackendSymbolHandle, BackendTypeHandle } from "../backend/contracts.ts";
-import type { PropertyNode, SemanticType } from "../model.ts";
+import type { BackendSymbolHandle, BackendWarningFact } from "../backend/contracts.ts";
+import type { PropertyNode } from "../model.ts";
+import { defaultExtractorOptions } from "../options.ts";
 import type { ProvenanceEntry } from "../provenance.ts";
-import { componentNode, isComponentMemberName } from "./component.ts";
+import { componentNode } from "./component.ts";
 import type { ResolveSemanticType, ResolverContext } from "./contracts.ts";
 import {
   declarationProvenance,
+  isComponentCandidate,
   memberTypeOf,
+  objectPropertyDeclaration,
+  objectPropertyNode,
   propertyTypeNode,
   recordProvenance,
+  resolveObjectProperty,
 } from "./object-resolver.ts";
+import type { ModuleValueDescriber } from "./object-resolver.ts";
 import { componentPropSemanticPathFromProvenancePath, objectPropertySemanticPath } from "./semantic-paths.ts";
 
 type Context = ResolverContext;
 
 /**
- * Describes `export const Menu = { Root, Item }`: a module value whose every
- * member is a capitalized React component. Upstream degrades such a value to
- * `any` because an anonymous module value has no authored shape to anchor;
- * here the members ARE the shape, so the value becomes an object whose
- * properties are the member components. Returns `undefined` when any member
- * is not a component, which keeps the upstream fallback for ordinary values.
+ * One described member, with the provenance and warnings its resolution
+ * produced. Both stay buffered until the object qualifies, so a rejected
+ * object leaves no trace of members that never reach the model.
  */
-export function componentObjectNode(
-  type: BackendTypeHandle,
-  context: Context,
-  resolve: ResolveSemanticType
-): SemanticType | undefined {
-  // Only the export's own value is described by its members (`export const
-  // Menu = { Root, Item }`). Identity is sound because type handles are
-  // interned per session, and it says exactly what the old position heuristic
-  // approximated: a nested occurrence — a union arm included — is ordinary
-  // structure, never the anonymous module value.
-  if (type !== context.exportRoot) return undefined;
-  const members = context.operations.propertiesOfType(type);
-  if (members.length === 0) return undefined;
-  const properties: PropertyNode[] = [];
-  const provenance: ProvenanceEntry[] = [];
-  for (const member of members) {
-    const resolved = componentMember(member, context, resolve, provenance);
-    if (resolved === undefined) return undefined;
-    properties.push(resolved);
+type DescribedMember = {
+  readonly property: PropertyNode;
+  readonly isComponent: boolean;
+  readonly provenance: readonly ProvenanceEntry[];
+  readonly warnings: readonly BackendWarningFact[];
+};
+
+/**
+ * Describes the members of `export const Toast = { Root, Provider,
+ * useToastManager }`: a module value with at least one capitalized React
+ * component member. Upstream degrades such a value to `any` because an
+ * anonymous module value has no authored shape to anchor; here the members ARE
+ * the shape, so the value becomes an object. A component member is described as
+ * a component. Every other member, lowercase or capitalized but not a
+ * component, is the ordinary object property `resolveObjectProperty` describes,
+ * so no member is dropped and a member's type does not depend on the case of
+ * its name. Returns `undefined` when no member is a component, which keeps the
+ * upstream fallback for ordinary values.
+ *
+ * `resolveObjectNode` calls this only for the export's own anonymous value and
+ * passes only the members its namespace policy admits, after
+ * `shouldResolveObject` and `shouldInclude`. Recognition reads the resolved
+ * return type's name, so a member cannot be classified without resolving it.
+ * Each capitalized member with a call signature is therefore probed first with
+ * the caller's callbacks suppressed and every effect discarded; any other
+ * member can never be a component and skips the probe. Then each member is resolved once with
+ * the caller's callbacks on its final path: a component at the namespace's own
+ * depth, as before members other than components were kept, and any other
+ * member as an ordinary property one level deeper. Provenance and warnings are
+ * recorded only when the object qualifies.
+ */
+export const componentObjectNode: ModuleValueDescriber = (members, context, resolve) => {
+  const named = members.map((symbol) => {
+    const name = context.operations.symbolFacts(symbol).name;
+    return {
+      symbol,
+      name,
+      probedComponent:
+        isComponentCandidate(symbol, context) && probesAsComponent(symbol, name, context, resolve),
+    };
+  });
+  if (!named.some((member) => member.probedComponent)) return undefined;
+  const described = named.map(({ symbol, name, probedComponent }) =>
+    probedComponent
+      ? componentMember(symbol, name, context, resolve)
+      : ordinaryMember(symbol, context, resolve)
+  );
+  if (!described.some((member) => member.isComponent)) return undefined;
+  for (const member of described) {
+    context.warnings.push(...member.warnings);
+    for (const entry of member.provenance) recordProvenance(context, entry);
   }
-  for (const entry of provenance) recordProvenance(context, entry);
-  return { kind: "object", properties };
+  return described.map((member) => member.property);
+};
+
+/** The context a capitalized member resolves in as a component candidate. */
+function candidateContext(name: string, context: Context): Context {
+  return {
+    ...context,
+    provenancePath: objectPropertySemanticPath(context.provenancePath, name),
+    provenancePropertyContainer: "object",
+    symbolStack: [...context.symbolStack, `property: ${name}`],
+  };
 }
 
+/**
+ * Whether a capitalized member resolves to a component, with the caller's
+ * callbacks replaced by the defaults. The resolution and its effects are
+ * discarded.
+ */
+function probesAsComponent(
+  member: BackendSymbolHandle,
+  name: string,
+  context: Context,
+  resolve: ResolveSemanticType
+): boolean {
+  const resolved = resolve(
+    memberTypeOf(member, context.operations),
+    propertyTypeNode(member, context),
+    member,
+    {
+      ...candidateContext(name, context),
+      options: {
+        ...context.options,
+        shouldInclude: undefined,
+        shouldResolveObject: defaultExtractorOptions.shouldResolveObject,
+      },
+      warnings: [],
+      provenance: [],
+    }
+  );
+  return componentNode(resolved, name, []).type.kind === "component";
+}
+
+/**
+ * Resolves a probed member as a component, with its props' provenance
+ * re-anchored under it. When, with the caller's callbacks, it is not a
+ * component after all, the same resolution is kept as an ordinary property, so
+ * the callbacks never see the member resolved twice.
+ */
 function componentMember(
   member: BackendSymbolHandle,
+  name: string,
   context: Context,
-  resolve: ResolveSemanticType,
-  provenance: ProvenanceEntry[]
-): PropertyNode | undefined {
-  const info = context.operations.symbolFacts(member);
-  if (!isComponentMemberName(info.name)) return undefined;
-  const memberType = memberTypeOf(member, context.operations);
-  if (memberType === undefined) return undefined;
-  const memberPath = objectPropertySemanticPath(context.provenancePath, info.name);
+  resolve: ResolveSemanticType
+): DescribedMember {
   const memberProvenance: ProvenanceEntry[] = [];
-  const resolved = resolve(memberType, propertyTypeNode(member, context), member, {
-    ...context,
-    provenance: memberProvenance,
-    provenancePath: memberPath,
-    provenancePropertyContainer: "object",
-    symbolStack: [...context.symbolStack, `property: ${info.name}`],
-  });
-  const component = componentNode(resolved, info.name, []);
-  if (component.type.kind !== "component") return undefined;
-  const propNames = new Set(component.type.props.map((property) => property.name));
-  provenance.push({ path: memberPath, ...declarationProvenance(info, context) });
+  const warnings: BackendWarningFact[] = [];
+  const candidate = candidateContext(name, context);
+  const resolved = resolve(
+    memberTypeOf(member, context.operations),
+    propertyTypeNode(member, context),
+    member,
+    {
+      ...candidate,
+      warnings,
+      provenance: memberProvenance,
+    }
+  );
+  const component = componentNode(resolved, name, []).type;
+  if (component.kind !== "component") {
+    const declared = objectPropertyDeclaration(member, candidate.provenancePath, context);
+    return {
+      property: objectPropertyNode(member, resolved, declared.optional, context),
+      isComponent: false,
+      provenance: [declared.provenance, ...memberProvenance],
+      warnings,
+    };
+  }
+  const info = context.operations.symbolFacts(member);
+  const propNames = new Set(component.props.map((prop) => prop.name));
+  const provenance: ProvenanceEntry[] = [
+    { path: candidate.provenancePath, ...declarationProvenance(info, context) },
+  ];
   for (const entry of memberProvenance) {
-    const propPath = componentPropSemanticPathFromProvenancePath(entry.path, memberPath, propNames);
+    const propPath = componentPropSemanticPathFromProvenancePath(
+      entry.path,
+      candidate.provenancePath,
+      propNames
+    );
     if (propPath !== undefined) provenance.push({ ...entry, path: propPath });
   }
-  const property: PropertyNode = {
-    name: info.name,
-    type: component.type,
-    optional: info.flags.includes("optional"),
-  };
+  const property: PropertyNode = { name, type: component, optional: info.flags.includes("optional") };
   const docs = context.operations.documentationOfSymbol(member);
   if (docs !== undefined) Object.assign(property, { documentation: docs });
-  return property;
+  return { property, isComponent: true, provenance, warnings };
+}
+
+/** Resolves a member through the ordinary object-property path, buffering its effects. */
+function ordinaryMember(
+  member: BackendSymbolHandle,
+  context: Context,
+  resolve: ResolveSemanticType
+): DescribedMember {
+  const provenance: ProvenanceEntry[] = [];
+  const warnings: BackendWarningFact[] = [];
+  const property = resolveObjectProperty(member, { ...context, provenance, warnings }, resolve);
+  return { property, isComponent: false, provenance, warnings };
 }

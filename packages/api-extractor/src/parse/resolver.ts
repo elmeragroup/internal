@@ -482,14 +482,10 @@ function typeNodeUnsafe(
   if (facts.isObject === true) {
     const mapped = mappedObjectNode(type, sourceNode, typeNameValue, context, typeNode);
     if (mapped !== undefined) return mapped;
-    // A module value made only of components (`export const Menu = { Root,
-    // Item }`) is described by its members instead of taking the anonymous
-    // module-value fallback below.
-    if (typeNameValue === undefined && sourceNode === undefined) {
-      const componentObject = componentObjectNode(type, context, typeNode);
-      if (componentObject !== undefined) return componentObject;
-    }
-    const object = resolveObjectNode(type, typeNameValue, sourceNode, context, typeNode);
+    // A module value with at least one component member (`export const Toast
+    // = { Root, useToastManager }`) is described by the members the object
+    // policy admits instead of taking the anonymous module-value fallback.
+    const object = resolveObjectNode(type, typeNameValue, sourceNode, context, typeNode, componentObjectNode);
     if (object !== undefined) return object;
     // A compiler-internal aggregate arm — an anonymous, symbol-less shape with
     // no members and no authored syntax of its own, such as the construct-only
