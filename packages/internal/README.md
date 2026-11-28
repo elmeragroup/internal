@@ -33,7 +33,7 @@ is not installed, generation fails with a `BackendError` naming the missing bina
 Windows x64 and arm64 binaries, but Windows is not supported: extraction path identity is not Windows-aware yet.
 Generate during the build, then import the JSON from rendering code.
 
-The generator defaults to `includeExternalTypes: ["@base-ui/react"]` and `allowedWarningCodes: ["unsupported-type-fallback"]`. Override either option as needed. Accepted warnings are returned in `diagnostics`.
+The generator defaults to `includeExternalTypes: ["@base-ui/react"]` and `allowedWarningCodes: ["unsupported-type-fallback"]`. Override either option as needed. Accepted warnings are returned in `diagnostics`. The default rejects `undocumented-dependency-prop`, which names a selected dependency prop with no JSDoc description: redeclare the prop with JSDoc to publish it, or allow the code to keep it forwarded.
 
 Use `mode: "check"` to detect stale artifacts without writing. See [api-artifacts](https://github.com/elmeragroup/internal/tree/main/packages/api-artifacts) for options and output details.
 

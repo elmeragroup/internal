@@ -4,13 +4,18 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { ProjectExtractor } from "@elmeragroup/api-extractor";
-import type { ComponentSourceResult, ExtractWarning, ExtractionResult } from "@elmeragroup/api-extractor";
+import type { ComponentSourceResult, ExtractionResult } from "@elmeragroup/api-extractor";
 
 import { componentPartRequests, extractPart, openLibraryProject } from "./checker.ts";
 import type { ComponentApi, LibraryProject, PartRequest } from "./checker.ts";
 import { enrichComponents } from "./enrichment.ts";
 import { ApiArtifactsDriftError, ApiArtifactsError } from "./errors.ts";
-import type { ApiArtifactDiagnostic, ApiProp, ComponentApiArtifact } from "./model.ts";
+import type {
+  ApiArtifactDiagnostic,
+  ApiArtifactWarningCode,
+  ApiProp,
+  ComponentApiArtifact,
+} from "./model.ts";
 
 export type ApiArtifactComponent = {
   readonly slug: string;
@@ -25,8 +30,11 @@ export type GenerateApiArtifactsOptions = {
   readonly tsconfigPath: string;
   readonly components: readonly ApiArtifactComponent[];
   readonly includeExternalTypes?: readonly string[];
-  /** Accepted warnings remain visible in the returned diagnostics. */
-  readonly allowedWarningCodes?: readonly ExtractWarning["code"][];
+  /**
+   * Warning codes that do not fail generation: extractor codes and artifact codes such as
+   * `undocumented-dependency-prop`. Accepted warnings remain visible in the returned diagnostics.
+   */
+  readonly allowedWarningCodes?: readonly ApiArtifactWarningCode[];
   /**
    * `check` validates the complete inventory and throws `ApiArtifactsDriftError` listing the
    * missing or stale output files without writing anything; the generated texts are not returned

@@ -271,6 +271,8 @@ export function Wrapper(props: FocusableProps) { return Focusable(props); }
         },
       ]),
       includeExternalTypes: ["dep-aria"],
+      // dep-aria leaves `children` without a description; it stays forwarded.
+      allowedWarningCodes: ["undocumented-dependency-prop"],
     });
     expect(result.components[0]?.parts).toEqual([
       {

@@ -40,7 +40,12 @@ const adapter: PackAndVerify = { pack: (_intent: ReleaseIntent) => new Uint8Arra
 void checkReleasePr(releasePackage);
 void releaseCheckedCommit(releasePackage, adapter, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
 void retryRelease(releasePackage, "v0.2.0");
-const options: GenerateApiArtifactsOptions = { projectRoot: ".", tsconfigPath: "tsconfig.json", components: [] };
+const options: GenerateApiArtifactsOptions = {
+  projectRoot: ".",
+  tsconfigPath: "tsconfig.json",
+  components: [],
+  allowedWarningCodes: ["unsupported-type-fallback", "undocumented-dependency-prop"],
+};
 const result = await generateApiArtifacts(options);
 const parts: readonly ApiPart[] = result.components.flatMap(component => component.parts);
 void parts;
@@ -54,6 +59,12 @@ await writeFile(
   "model-consumer.ts",
   `import type { ApiArtifactDiagnostic, ApiPart } from "@elmeragroup/internal/api-artifacts/model";
 export type BrowserModel = { part: ApiPart; diagnostic: ApiArtifactDiagnostic };
+// A consumer formats any rejected warning by its file without narrowing on \`code\`,
+// so every warning arm must carry a \`string\` filePath.
+export const location = (diagnostic: ApiArtifactDiagnostic): string => {
+  const filePath: string = diagnostic.warning.filePath;
+  return \`\${diagnostic.component}: \${diagnostic.warning.code} at \${filePath}\`;
+};
 `
 );
 await writeFile(

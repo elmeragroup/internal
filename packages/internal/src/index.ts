@@ -3,6 +3,8 @@ import type { GenerateApiArtifactsOptions, GenerateApiArtifactsResult } from "@e
 export type {
   ApiArtifactComponent,
   ApiArtifactDiagnostic,
+  ApiArtifactWarning,
+  ApiArtifactWarningCode,
   ApiPart,
   ApiProp,
   ApiPropOrigin,
@@ -11,6 +13,7 @@ export type {
   GenerateApiArtifactsOptions,
   GenerateApiArtifactsResult,
   RscStatus,
+  UndocumentedDependencyPropWarning,
 } from "@elmeragroup/api-artifacts";
 export { ApiArtifactsError, ApiArtifactsDriftError } from "@elmeragroup/api-artifacts/errors";
 

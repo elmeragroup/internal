@@ -1,12 +1,41 @@
 import type { ExtractWarning } from "@elmeragroup/api-extractor";
 
-/** One extraction warning attributed to the component whose extraction emitted it. */
+/**
+ * A prop that a selected dependency declares without a JSDoc description. Artifact generation
+ * gives it no row in the part's `props` and keeps it in `forwardedCount`; redeclaring the prop
+ * with its own JSDoc in the project publishes it.
+ */
+export type UndocumentedDependencyPropWarning = {
+  /** Stable code to allow the warning through `allowedWarningCodes`. */
+  readonly code: "undocumented-dependency-prop";
+  /** Rendered explanation for display. */
+  readonly message: string;
+  /** Absolute path of the part's authored implementation module, where a redeclaration belongs. */
+  readonly filePath: string;
+  /** Display name of the part that accepts the prop, e.g. `ToggleGroup.Root`. */
+  readonly part: string;
+  /** Name of the skipped prop, e.g. `orientation`. */
+  readonly prop: string;
+  /** The selected dependency package that declares the prop. */
+  readonly packageName: string;
+};
+
+/** Every warning artifact generation reports itself, beside the extractor's, discriminated by `code`. */
+export type ApiArtifactWarning = UndocumentedDependencyPropWarning;
+
+/** One warning attributed to the component whose generation emitted it. */
 export type ApiArtifactDiagnostic = {
   /** Slug of the component that produced the warning. */
   readonly component: string;
-  /** The warning exactly as the extractor reported it. */
-  readonly warning: ExtractWarning;
+  /**
+   * The warning exactly as the extractor reported it, or one artifact generation reports. Every
+   * arm carries `code`, `message`, and an absolute `filePath`.
+   */
+  readonly warning: ExtractWarning | ApiArtifactWarning;
 };
+
+/** A warning code a diagnostic can carry, for `allowedWarningCodes`. */
+export type ApiArtifactWarningCode = ApiArtifactDiagnostic["warning"]["code"];
 
 /**
  * Directive-prologue classification of a part's authored implementation module.

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ApiArtifactsDriftError, ApiArtifactsError, generateApiArtifacts } from "../src/index.ts";
+import type { ApiArtifactDiagnostic } from "../src/index.ts";
 
 const roots: string[] = [];
 const documentedComponent = `export type Props = {
@@ -50,6 +51,12 @@ function options(projectRoot: string) {
       },
     ],
   };
+}
+/** The part and prop of each `undocumented-dependency-prop` diagnostic, in returned order. */
+function undocumentedProps(diagnostics: readonly ApiArtifactDiagnostic[]): readonly (readonly string[])[] {
+  return diagnostics.flatMap(({ warning }) =>
+    warning.code === "undocumented-dependency-prop" ? [[warning.part, warning.prop]] : []
+  );
 }
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -393,7 +400,7 @@ undocumented?: string;
     const result = await generateApiArtifacts({
       ...options(root),
       includeExternalTypes: ["fixture-dependency"],
-      allowedWarningCodes: ["unsupported-type-fallback"],
+      allowedWarningCodes: ["unsupported-type-fallback", "undocumented-dependency-prop"],
     });
     expect(result.diagnostics.some(({ warning }) => warning.code === "unsupported-type-fallback")).toBe(true);
     expect(result.components[0]?.parts[0]?.props.map((prop) => prop.name)).toEqual([
@@ -412,11 +419,14 @@ undocumented?: string;
       values: ["bottom", "top"],
     });
     expect(result.components[0]?.parts[0]?.forwardedCount).toBe(1);
+    // `Button` is a plain function here, so its parameter's intersection lists
+    // `undocumented` twice; the part still reports it once.
+    expect(undocumentedProps(result.diagnostics)).toEqual([["Button", "undocumented"]]);
   });
 
-  it("fails with the typed error when a selected dependency prop has an unresolvable type", async () => {
-    const root = await fixture(`import type { ExternalProps } from "fixture-dependency";
-export type Props = ExternalProps & {
+  it("reports an undocumented prop once across union arms and keeps a documented arm's row", async () => {
+    const root = await fixture(`import type { Described, Plain } from "fixture-dependency";
+export type Props = (Plain | Described) & {
 /** Local label. */
 label: string;
 };
@@ -430,12 +440,14 @@ export function Button(props: Props) { return props.label; }
     );
     await writeFile(
       path.join(dependency, "index.d.ts"),
-      `export type ExternalProps = {
-/** External description. */
-external?: MissingType;
+      `export type Plain = { size?: string; note?: string };
+export type Described = {
+/** Documented size. */
+size?: string;
+note?: string;
 };`
     );
-    const generation = generateApiArtifacts({
+    const result = await generateApiArtifacts({
       ...options(root),
       components: [
         {
@@ -446,13 +458,63 @@ external?: MissingType;
         },
       ],
       includeExternalTypes: ["fixture-dependency"],
+      allowedWarningCodes: ["undocumented-dependency-prop"],
     });
-    await expect(generation).rejects.toBeInstanceOf(ApiArtifactsError);
-    await expect(generation).rejects.toMatchObject({
-      _tag: "ApiArtifactsError",
-      problems: ["Button.external: selected dependency prop has an unresolvable type"],
-    });
+    const part = result.components[0]?.parts[0];
+    // `size` is undocumented in the first arm and documented in the second: the
+    // documented declaration gives the row, so only `note` is reported.
+    expect(part?.props.map((prop) => [prop.name, prop.description])).toEqual([
+      ["label", "Local label."],
+      ["size", "Documented size."],
+    ]);
+    expect(part?.forwardedCount).toBe(1);
+    expect(undocumentedProps(result.diagnostics)).toEqual([["Button", "note"]]);
   });
+
+  it.each([
+    ["documented", "/** External description. */\n"],
+    ["undocumented", ""],
+  ])(
+    "fails with the typed error when a %s selected dependency prop has an unresolvable type",
+    async (_, doc) => {
+      const root = await fixture(`import type { ExternalProps } from "fixture-dependency";
+export type Props = ExternalProps & {
+/** Local label. */
+label: string;
+};
+export function Button(props: Props) { return props.label; }
+`);
+      const dependency = path.join(root, "node_modules/fixture-dependency");
+      await mkdir(dependency, { recursive: true });
+      await writeFile(
+        path.join(dependency, "package.json"),
+        JSON.stringify({ name: "fixture-dependency", version: "1.0.0", types: "index.d.ts" })
+      );
+      await writeFile(
+        path.join(dependency, "index.d.ts"),
+        `export type ExternalProps = {
+${doc}external?: MissingType;
+};`
+      );
+      const generation = generateApiArtifacts({
+        ...options(root),
+        components: [
+          {
+            slug: "button",
+            entryFile: "button.ts",
+            exportNames: ["Button"],
+            outputFile: "docs/button/api.json",
+          },
+        ],
+        includeExternalTypes: ["fixture-dependency"],
+      });
+      await expect(generation).rejects.toBeInstanceOf(ApiArtifactsError);
+      await expect(generation).rejects.toMatchObject({
+        _tag: "ApiArtifactsError",
+        problems: ["Button.external: selected dependency prop has an unresolvable type"],
+      });
+    }
+  );
 
   it("classifies a client module when a trailing comment follows the directive", async () => {
     const root = await fixture(`"use client"; // comment
