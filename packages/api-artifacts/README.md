@@ -29,7 +29,14 @@ All relative paths resolve against `projectRoot`. Each output must be a distinct
 
 Use `mode: "check"` before any generation in CI. It throws `ApiArtifactsDriftError` listing missing or stale files without writing files or creating directories. The default `write` mode validates the complete inventory before writing, and leaves unchanged files untouched. Each changed file is replaced through a sibling temporary file; filesystem failures can leave earlier files in a batch updated, so batch rollback is not guaranteed. No files outside the explicit inventory are pruned.
 
-Declared public props require JSDoc. Recipe axes use the `*-variants` naming convention. Dependency props are included only when their provenance names a selected package, they have documentation, and the consuming component actually accepts them. Unaccepted warning codes fail generation, each reported as `<component>: <code>: <message>`. Accepted warnings remain in `diagnostics`.
+Declared public props require JSDoc. A prop the project redeclares over an inherited, documented
+one, such as `ComponentProps<"button"> & { "aria-label": string }` or a dependency props type with
+its own `id`, takes its `description` from the JSDoc written on the project's declarations alone,
+deduplicated and joined in declaration order. JSDoc a project interface member inherits through
+`extends` does not count as written on it. Only when the project's declarations carry no JSDoc text
+does the row use the compiler's documentation for the whole prop, inherited JSDoc included. As in
+the compiler, only a declaration's last JSDoc block counts. Recipe-axis rows keep the compiler's
+documentation for the whole prop. Recipe axes use the `*-variants` naming convention. Dependency props are included only when their provenance names a selected package, they have documentation, and the consuming component actually accepts them. Unaccepted warning codes fail generation, each reported as `<component>: <code>: <message>`. Accepted warnings remain in `diagnostics`.
 
 When extraction carries no description for a selected dependency prop, the checker's JSDoc for
 the accepted prop decides, such as when a props union documents the prop only in a later arm. That

@@ -1,7 +1,8 @@
 import path from "node:path";
+import { getTextOfJSDocComment } from "tsrs/ast";
 import type { SourceFile } from "tsrs/ast";
-import { isExpressionStatement, isStringLiteral } from "tsrs/ast/is";
-import { API, SignatureKind, SymbolFlags, TypeFlags, TypeFormatFlags } from "tsrs/sync";
+import { isExpressionStatement, isJSDoc, isStringLiteral } from "tsrs/ast/is";
+import { API, SignatureKind, SymbolFlags, TypeFlags, TypeFormatFlags, getSymbol } from "tsrs/sync";
 import type { Checker, Program, Project, Symbol as TsSymbol, Type } from "tsrs/sync";
 
 import { compilerStartError, projectMissingError, projectOpenError } from "@elmeragroup/api-extractor";
@@ -95,18 +96,23 @@ function declaringPackage(context: LibraryProject, declarationPath: string): str
   return first;
 }
 
+type PropDeclaration = TsSymbol["declarations"][number];
+
+/** Whether the project itself authored a declaration: inside the root and outside `node_modules`. */
+function isOwnDeclaration(context: LibraryProject, declaration: PropDeclaration): boolean {
+  const relative = path
+    .relative(context.projectRoot.toLowerCase(), declaration.path.toLowerCase())
+    .replaceAll("\\", "/");
+  return (
+    relative !== ".." &&
+    !relative.startsWith("../") &&
+    !path.isAbsolute(relative) &&
+    !relative.split("/").includes("node_modules")
+  );
+}
+
 function isOwnProp(context: LibraryProject, symbol: TsSymbol): boolean {
-  return symbol.declarations.some((declaration) => {
-    const relative = path
-      .relative(context.projectRoot.toLowerCase(), declaration.path.toLowerCase())
-      .replaceAll("\\", "/");
-    return (
-      relative !== ".." &&
-      !relative.startsWith("../") &&
-      !path.isAbsolute(relative) &&
-      !relative.split("/").includes("node_modules")
-    );
-  });
+  return symbol.declarations.some((declaration) => isOwnDeclaration(context, declaration));
 }
 
 function isOptional(symbol: TsSymbol): boolean {
@@ -194,6 +200,47 @@ export function dedupeDocumentation(documentation: string | undefined): string {
     kept.push(trimmed);
   }
   return kept.join(" ");
+}
+
+/**
+ * The JSDoc summary written on one declaration, rendered by the checker so inline links and
+ * whitespace read exactly as in the merged documentation. The checker reads only a declaration's
+ * last JSDoc block, but when that block has no summary it reports the JSDoc of a base member the
+ * declaration overrides through `extends`. So the declaration counts as documented only when its
+ * last attached block has summary text; otherwise it contributes nothing.
+ */
+function authoredSummaryOf(checker: Checker, declaration: PropDeclaration): string {
+  const node = declaration.resolve();
+  if (node === undefined) return "";
+  const last = (node.jsDoc ?? []).filter(isJSDoc).at(-1);
+  if (last === undefined || (getTextOfJSDocComment(last.comment) ?? "").trim() === "") return "";
+  return checker.getDocumentationCommentOfSymbol(getSymbol(node));
+}
+
+/**
+ * A prop the project redeclares over an inherited one, such as `ComponentProps<"button"> & {
+ * "aria-label": string }`, is one merged symbol whose documentation joins every declaration's
+ * JSDoc, the inherited text first. The project's own declarations state the part's contract, so
+ * the JSDoc written on them alone describes a declared row, joined in declaration order. Only when
+ * none of them carries a summary does the row fall back to the symbol's merged documentation.
+ * Recipe axes keep the merged documentation: their declarations are not the part's hand-written
+ * contract, so the description does not choose among them.
+ */
+function propDescriptionOf(
+  checker: Checker,
+  property: TsSymbol,
+  row:
+    | { readonly origin: "recipe-axis" }
+    | { readonly origin: "declared"; readonly own: readonly PropDeclaration[] }
+): string {
+  // One declaration's merged documentation is already its own last block, or the inherited text
+  // when it has none, which is the fallback anyway; skip the costlier per-declaration read.
+  if (row.origin === "declared" && property.declarations.length > 1) {
+    const summaries = row.own.map((declaration) => authoredSummaryOf(checker, declaration));
+    const authored = dedupeDocumentation(summaries.join("\n\n"));
+    if (authored !== "") return authored;
+  }
+  return dedupeDocumentation(checker.getDocumentationCommentOfSymbol(property));
 }
 
 function printType(checker: Checker, type: Type | undefined): string | null {
@@ -581,7 +628,10 @@ function describeProps(
   const rows: ApiProp[] = [];
   for (const property of props.values()) {
     const isRecipeAxis = isRecipeAxisProp(property);
-    if (!isRecipeAxis && !isOwnProp(context, property)) continue;
+    const ownDeclarations = property.declarations.filter((declaration) =>
+      isOwnDeclaration(context, declaration)
+    );
+    if (!isRecipeAxis && ownDeclarations.length === 0) continue;
     const type = checker.getTypeOfSymbol(property);
     const printed = printType(checker, type);
     if (printed === null) {
@@ -590,7 +640,11 @@ function describeProps(
       );
       continue;
     }
-    const description = dedupeDocumentation(checker.getDocumentationCommentOfSymbol(property));
+    const description = propDescriptionOf(
+      checker,
+      property,
+      isRecipeAxis ? { origin: "recipe-axis" } : { origin: "declared", own: ownDeclarations }
+    );
     if (description === "" && !isRecipeAxis) {
       problems.push(
         `${request.name}.${property.name}: public prop has no JSDoc description (${source.sourcePath})`
