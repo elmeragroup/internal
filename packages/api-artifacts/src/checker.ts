@@ -116,6 +116,8 @@ function isOptional(symbol: TsSymbol): boolean {
 export type PartSource = {
   /** Repo-relative path of the file that declares the part. */
   sourcePath: string;
+  /** Absolute path of that file, as the compiler loaded it. */
+  readonly filePath: string;
   rsc: RscStatus;
   /** Forwarded values accept only dependency-declared props and are never enriched. */
   readonly origin: "resolved" | "forwarded";
@@ -164,6 +166,7 @@ function partSourceFromInspection(
   }
   return {
     sourcePath: path.relative(context.projectRoot, sourceFile.fileName).replaceAll("\\", "/"),
+    filePath: sourceFile.fileName,
     rsc: readRscStatus(sourceFile),
     origin: result.status === "forwarded" ? "forwarded" : "resolved",
     defaults: new Map(
@@ -443,7 +446,21 @@ export type CurrentPartPropFact = {
   /** The prop's string literal options, as `literalValuesOf` reads them. */
   readonly values: readonly string[] | null;
   readonly required: boolean;
+  /** The JSDoc description of every declaration, with repeated paragraphs removed. */
+  readonly description: string;
+  /** The text of the declarations' `@default` tag, or `null` when they have none. */
+  readonly defaultValue: string | null;
+  /**
+   * The one package that declares every declaration of the prop, or `null` when a
+   * project file or more than one package declares it.
+   */
+  readonly soleOwner: string | null;
 };
+
+function defaultTagText(context: LibraryProject, property: TsSymbol): string | null {
+  const tag = context.checker.getJsDocTagsOfSymbol(property).find((entry) => entry.name === "default");
+  return tag?.text === undefined ? null : String(tag.text);
+}
 
 /**
  * Prints one accepted prop's checker facts.
@@ -463,10 +480,17 @@ export function readPartPropFact(
     return undefined;
   }
   const type = context.checker.getTypeOfSymbol(property);
+  const owners = new Set(
+    property.declarations.map((declaration) => declaringPackage(context, declaration.path))
+  );
+  const [owner] = owners;
   return {
     type: printType(context.checker, type),
     values: literalValuesOf(type),
     required: !isOptional(property),
+    description: dedupeDocumentation(context.checker.getDocumentationCommentOfSymbol(property)),
+    defaultValue: defaultTagText(context, property),
+    soleOwner: owners.size === 1 && owner !== undefined ? owner : null,
   };
 }
 

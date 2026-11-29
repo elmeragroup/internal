@@ -20,14 +20,40 @@ const { components } = await generateApiArtifacts({
 ```
 
 The public generator defaults to `includeExternalTypes: ["@base-ui/react"]` and
-`allowedWarningCodes: ["unsupported-type-fallback"]`. Override these options as needed.
+`allowedWarningCodes: ["unsupported-type-fallback"]`. Override these options as needed. The
+default leaves `undocumented-dependency-prop` out, so a selected dependency prop without a JSDoc
+description fails generation until the project redeclares it or allows the code.
 The private workspace generator supplies no consumer defaults.
 
 All relative paths resolve against `projectRoot`. Each output must be a distinct `.json` file. The returned components include the generated parts, serialized `text`, absolute `outputFile`, and a `changed` flag. `generatedBy` optionally supplies the artifact's `$generated` banner.
 
 Use `mode: "check"` before any generation in CI. It throws `ApiArtifactsDriftError` listing missing or stale files without writing files or creating directories. The default `write` mode validates the complete inventory before writing, and leaves unchanged files untouched. Each changed file is replaced through a sibling temporary file; filesystem failures can leave earlier files in a batch updated, so batch rollback is not guaranteed. No files outside the explicit inventory are pruned.
 
-Declared public props require JSDoc. Recipe axes use the `*-variants` naming convention. Dependency props are included only when their provenance names a selected package, they have documentation, and the consuming component actually accepts them. Unaccepted extraction warning codes fail generation. Accepted warnings remain in `diagnostics`.
+Declared public props require JSDoc. Recipe axes use the `*-variants` naming convention. Dependency props are included only when their provenance names a selected package, they have documentation, and the consuming component actually accepts them. Unaccepted warning codes fail generation, each reported as `<component>: <code>: <message>`. Accepted warnings remain in `diagnostics`.
+
+When extraction carries no description for a selected dependency prop, the checker's JSDoc for
+the accepted prop decides, such as when a props union documents the prop only in a later arm. That
+fallback applies only when the selected package declares every declaration of the prop; a prop
+that another package also declares is skipped without a row or a warning, whatever its type. Any
+other selected prop with an unresolvable type fails generation whether or not it is documented.
+
+A dependency prop that passes every other check but has no JSDoc description in either, such as
+one with only a `@default` tag, gets no row and stays in `forwardedCount`. Generation reports it
+once per part as an `undocumented-dependency-prop` warning with these fields:
+
+- `code`: `"undocumented-dependency-prop"`
+- `message`: a rendered explanation for display
+- `filePath`: the absolute path of the part's authored implementation module, where a redeclaration
+  belongs; the warning has no `line` or `column`
+- `part`: the part's display name, such as `ToggleGroup.Root`
+- `prop`: the prop name, such as `orientation`
+- `packageName`: the selected dependency that declares the prop
+
+To publish the prop, redeclare it in the project with its own JSDoc; that row is declared and
+reports nothing. To keep it forwarded, add the code to `allowedWarningCodes`. Every warning in
+`diagnostics`, from the extractor or from generation, carries `code`, `message` and an absolute
+`filePath`; narrow on `code` before reading any other field, such as an extractor warning's `line`. Diagnostics list each component's extraction warnings first, then its
+`undocumented-dependency-prop` warnings in part order and, within a part, by prop name.
 
 A prop whose type is a finite union of two or more string literals carries `values`. The checker
 expands aliases, drops `undefined` and `null`, removes duplicates and orders the literals by value.
