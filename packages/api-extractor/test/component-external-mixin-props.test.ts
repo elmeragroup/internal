@@ -82,6 +82,14 @@ describe("component props mixed in from a dependency-owned intersection member",
     expect(result.warnings).toEqual([]);
   });
 
+  it("keeps an unselected dependency's spread `render` value out of a namespace", async () => {
+    const result = await extractFixture({ tsconfigPath }, inputPath);
+    const spread = result.module.exports.find((entry) => entry.name === "SpreadToolkit");
+    if (spread?.type.kind !== "object")
+      throw new Error(`SpreadToolkit is ${spread?.type.kind ?? "missing"}, not an object`);
+    expect(spread.type.properties.map((property) => property.name)).toEqual(["Widget"]);
+  });
+
   it("keeps a component-object member's prop provenance on the prop's own declaration", async () => {
     const result = await extractFixture({ tsconfigPath }, inputPath, {
       includeExternalTypes: [mixinPackage],

@@ -3,8 +3,11 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { readFixtureOracle } from "../scripts/fixture-evidence.ts";
-import type { ExtractionResult } from "../src/index.ts";
+import { openTsgoProject } from "../src/backend/ts7/project.ts";
+import type { ExtractionResult, ExtractorOptions } from "../src/index.ts";
 import { warningMessage } from "../src/parse/fallback.ts";
+import { parseExtractorOptions } from "../src/parse/options.ts";
+import { resolveModuleDraft } from "../src/parser.ts";
 import { ExtractWarningSchema } from "../src/warnings.ts";
 import { extractFixture } from "./support/extract.ts";
 import { fixtureRoot } from "./support/temp-dirs.ts";
@@ -279,11 +282,230 @@ describe("object-of-components module values", () => {
     expect(disabled?.defaultInitializer).toBe("false");
   });
 
-  it("keeps the upstream fallback for a module value that is not only components", async () => {
+  it("describes a component namespace's hook and plain members as ordinary properties", async () => {
     const result = await extractComponentObject();
-    const mixed = result.module.exports.find((entry) => entry.name === "mixed");
-    expect(mixed?.type).toEqual({ kind: "intrinsic", intrinsic: "any" });
-    expect(result.warnings.map((warning) => warning.code)).toEqual(["unsupported-type-fallback"]);
+    const toast = result.module.exports.find((entry) => entry.name === "Toast");
+    if (toast?.type.kind !== "object")
+      throw new Error(`Toast is ${toast?.type.kind ?? "missing"}, not an object`);
+    // Every member survives, in declaration order: none is dropped for not being a component.
+    expect(toast.type.properties.map((property) => property.name)).toEqual([
+      "Root",
+      "Defaults",
+      "Lookup",
+      "useMenu",
+    ]);
+    const [root, defaults, lookup, useMenu] = toast.type.properties;
+    expect(root?.type).toMatchObject({ kind: "component", typeName: { name: "MenuRoot" } });
+    expect(defaults).toMatchObject({
+      type: {
+        kind: "object",
+        properties: [{ name: "limit", type: { kind: "intrinsic", intrinsic: "number" } }],
+      },
+      documentation: { description: "Default toast settings." },
+    });
+    expect(lookup?.type).toMatchObject({
+      kind: "object",
+      typeName: { name: "SymbolLookup" },
+      properties: [{ name: "size" }],
+    });
+    expect(useMenu?.type).toMatchObject({ kind: "function" });
+    // `Lookup` is published, so the loss its resolution reports is kept; the
+    // namespace itself no longer falls back to `any`.
+    expect(
+      result.warnings
+        .filter((warning) => warning.parsedSymbolStack.includes("Toast"))
+        .map((warning) => warning.code)
+    ).toEqual(["omitted-index-signature"]);
+    const paths = result.provenance.map((entry) => entry.path.join("/"));
+    expect(paths).toEqual(
+      expect.arrayContaining([
+        "Toast/properties/Root/props/open",
+        "Toast/properties/Defaults",
+        "Toast/properties/Defaults/properties/limit",
+        "Toast/properties/Lookup",
+        "Toast/properties/useMenu",
+      ])
+    );
+  });
+
+  it("keeps the upstream fallback for a module value with no component member", async () => {
+    const result = await extractComponentObject();
+    const plain = result.module.exports.find((entry) => entry.name === "plain");
+    expect(plain?.type).toEqual({ kind: "intrinsic", intrinsic: "any" });
+    // The rejected `Lookup` candidate's index-signature loss is not reported:
+    // only the fallback that replaced the whole value is.
+    expect(
+      result.warnings
+        .filter((warning) => warning.parsedSymbolStack.includes("plain"))
+        .map((warning) => warning.code)
+    ).toEqual(["unsupported-type-fallback"]);
+    expect(result.provenance.filter((entry) => entry.path[0] === "plain").map((entry) => entry.path)).toEqual(
+      [["plain"]]
+    );
+  });
+
+  it("applies shouldInclude to a namespace's members", async () => {
+    const result = await extractFixture(
+      { tsconfigPath: componentObjectTsconfig },
+      resolve(fixtureRoot, "component-object", "input.tsx"),
+      { shouldInclude: ({ name }) => name !== "secret" }
+    );
+    const ui = result.module.exports.find((entry) => entry.name === "UI");
+    if (ui?.type.kind !== "object") throw new Error(`UI is ${ui?.type.kind ?? "missing"}, not an object`);
+    // The excluded member leaves no property, provenance or warning behind.
+    expect(ui.type.properties.map((property) => property.name)).toEqual(["Root"]);
+    expect(
+      result.provenance.filter((entry) => entry.path.join("/").startsWith("UI/properties/secret"))
+    ).toEqual([]);
+    expect(result.warnings.filter((warning) => warning.parsedSymbolStack.includes("UI"))).toEqual([]);
+  });
+
+  it("keeps the fallback for a namespace when shouldResolveObject declines its root", async () => {
+    const result = await extractFixture(
+      { tsconfigPath: componentObjectTsconfig },
+      resolve(fixtureRoot, "component-object", "input.tsx"),
+      { shouldResolveObject: () => false }
+    );
+    const menu = result.module.exports.find((entry) => entry.name === "Menu");
+    expect(menu?.type).toEqual({ kind: "intrinsic", intrinsic: "any" });
+  });
+
+  it("gives a member that is not a component the same type whatever its name's case", async () => {
+    const result = await extractComponentObject();
+    const cased = result.module.exports.find((entry) => entry.name === "Cased");
+    if (cased?.type.kind !== "object")
+      throw new Error(`Cased is ${cased?.type.kind ?? "missing"}, not an object`);
+    const upper = cased.type.properties.find((property) => property.name === "Ref");
+    const lower = cased.type.properties.find((property) => property.name === "ref");
+    expect(upper).toBeDefined();
+    expect(upper?.type).toEqual(lower?.type);
+  });
+
+  it("describes a namespace whose component is an object-literal method", async () => {
+    const result = await extractComponentObject();
+    const menu = result.module.exports.find((entry) => entry.name === "MethodMenu");
+    expect(menu?.type).toMatchObject({
+      kind: "object",
+      properties: [
+        { name: "Root", type: { kind: "component", props: [{ name: "open" }, { name: "children" }] } },
+      ],
+    });
+  });
+
+  it("keeps the fallback for a type-only export of a namespace value's type", async () => {
+    const result = await extractComponentObject();
+    const snapshot = result.module.exports.find((entry) => entry.name === "Snapshot");
+    expect(snapshot?.type).toEqual({ kind: "intrinsic", intrinsic: "any" });
+    expect(
+      result.warnings
+        .filter((warning) => warning.parsedSymbolStack.includes("Snapshot"))
+        .map((warning) => warning.code)
+    ).toEqual(["unsupported-type-fallback"]);
+  });
+
+  it("asks the callbacks about a member once, at the same depth whatever its name's case", async () => {
+    const resolved: number[] = [];
+    const included: string[] = [];
+    await extractFixture(
+      { tsconfigPath: componentObjectTsconfig },
+      resolve(fixtureRoot, "component-object", "input.tsx"),
+      {
+        shouldResolveObject: ({ name, propertyDepth }) => {
+          if (name === "SettingsShape") resolved.push(propertyDepth);
+          return undefined;
+        },
+        shouldInclude: ({ name }) => {
+          if (name === "density") included.push(name);
+          return undefined;
+        },
+      }
+    );
+    // `Configured.Settings` and `Configured.settings` are each one ordinary
+    // property one level below the namespace.
+    expect(resolved).toEqual([1, 1]);
+    expect(included).toEqual(["density", "density"]);
+  });
+
+  it("keeps a namespace's string index signature", async () => {
+    const result = await extractComponentObject();
+    const indexed = result.module.exports.find((entry) => entry.name === "Indexed");
+    if (indexed?.type.kind !== "object")
+      throw new Error(`Indexed is ${indexed?.type.kind ?? "missing"}, not an object`);
+    expect(indexed.type.properties.map((property) => property.name)).toEqual(["Root", "flag"]);
+    expect(indexed.type.indexSignature).toMatchObject({ keyType: "string" });
+  });
+
+  /** Resolves one export of the fixture in a fresh project and counts its compiler requests. */
+  function resolveOneExport(exportName: string, options: ExtractorOptions) {
+    const inputPath = resolve(fixtureRoot, "component-object", "input.tsx");
+    const project = openTsgoProject({ tsconfigPath: componentObjectTsconfig, collectTiming: true });
+    try {
+      const session = project.openExtraction();
+      const draft = session.readModule(inputPath);
+      const entry = draft.exports.find((candidate) => candidate.name === exportName);
+      if (entry === undefined) throw new Error(`Missing ${exportName} export`);
+      const before = project.getTimingInfo?.().totals.requestCount;
+      const result = resolveModuleDraft(
+        session,
+        { ...draft, exports: [entry] },
+        inputPath,
+        parseExtractorOptions(options)
+      );
+      const after = project.getTimingInfo?.().totals.requestCount;
+      session.close();
+      if (before === undefined || after === undefined) throw new Error("Timing evidence is unavailable");
+      return { result, requests: after - before };
+    } finally {
+      project.close();
+    }
+  }
+
+  it("does not probe a capitalized member that has no call signature", () => {
+    // Only the namespace's own level expands, so neither table's entries are read
+    // on the ordinary path; a probe would expand all 40 of them.
+    const options: ExtractorOptions = { shouldResolveObject: ({ propertyDepth }) => propertyDepth === 0 };
+    const upper = resolveOneExport("Budget", options).requests;
+    const lower = resolveOneExport("BudgetLower", options).requests;
+    expect(upper).toBeLessThan(lower + 40);
+  });
+
+  it("counts a namespace's shorthand method component as a property", () => {
+    const calls: { name: string; propertyCount: number; propertyDepth: number }[] = [];
+    resolveOneExport("MethodMenu", {
+      shouldResolveObject: ({ name, propertyCount, propertyDepth }) => {
+        calls.push({ name, propertyCount, propertyDepth });
+        return undefined;
+      },
+    });
+    expect(calls[0]).toEqual({ name: "", propertyCount: 1, propertyDepth: 0 });
+  });
+
+  it("asks shouldInclude nothing about an ordinary value's object-literal method", () => {
+    // As at HEAD: with no capitalized callable member the value takes ordinary
+    // eligibility, which leaves methods out before the callback runs.
+    const included: string[] = [];
+    const { result } = resolveOneExport("helpers", {
+      shouldInclude: ({ name }) => {
+        included.push(name);
+        return undefined;
+      },
+    });
+    expect(included).toEqual([]);
+    expect(result.module.exports[0]?.type).toEqual({ kind: "intrinsic", intrinsic: "any" });
+  });
+
+  it("reports the construct signatures a recognized namespace cannot represent", async () => {
+    const result = await extractComponentObject();
+    const kit = result.module.exports.find((entry) => entry.name === "Kit");
+    expect(kit?.type).toMatchObject({
+      kind: "object",
+      properties: [{ name: "Root", type: { kind: "component" } }, { name: "flag" }],
+    });
+    expect(
+      result.warnings
+        .filter((warning) => warning.parsedSymbolStack.includes("Kit"))
+        .map((warning) => warning.code)
+    ).toEqual(["unrepresented-construct-signatures"]);
   });
 
   it("describes a union arm at the export root as ordinary structure", async () => {

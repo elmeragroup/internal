@@ -83,6 +83,18 @@ state into opaque handles and primitive facts. `src/parser.ts` and `src/parse/**
 policy: recursion, aliases, generics, containers, mapped types, callables, classes, modules,
 external types, warnings, and React component recognition.
 
+An unannotated module value with at least one capitalized component member, such as
+`export const Toast = { Provider, Root, useToastManager }`, is an object instead of the upstream
+`any` fallback. Its component members are components, and every other member is an ordinary
+object property with its resolved type, provenance and documentation, whatever the case of its
+name. `shouldResolveObject` and `shouldInclude` apply as for any object, and each member reaches
+the callbacks once, at its final depth. When a capitalized member has a call signature, the value
+is read with the namespace member policy, which `propertyCount` and `shouldInclude` also use:
+object-literal methods count as members, so a component may be written as one, and unselected
+dependency members stay out, `render` included. Any other value keeps ordinary eligibility. The
+value keeps a representable index signature and reports construct signatures it cannot represent. A value with no component member, or one exported only as a type,
+keeps the fallback, and no warning or provenance from its rejected members is reported.
+
 The type-only star re-export filter is one backend-owned, compiler-free function
 (`src/backend/type-only-star-filter.ts`): the ts7 walk applies it before descriptor expansion and
 `src/parser.ts` delegates to the same function for any replacement backend's drafts.
