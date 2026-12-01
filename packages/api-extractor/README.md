@@ -284,10 +284,10 @@ From `packages/api-extractor`, create the ignored development references with:
 git clone https://github.com/michaldudak/typescript-api-extractor.git ../../.ref/typescript-api-extractor
 git -C ../../.ref/typescript-api-extractor checkout --detach e145350
 git clone https://github.com/Effect-TS/effect.git ../../.ref/effect
-git -C ../../.ref/effect checkout --detach effect@4.1.4
+git -C ../../.ref/effect checkout --detach effect@4.1.7
 ```
 
-The Effect reference resolves to commit `289a53f7b1fc40049219c6e69022db2fb859c356`. Runtime
+The Effect reference resolves to commit `a941c311b27b97c58ab30cfa0eb8774f2da1baa8`. Runtime
 `effect` remains pinned to that release in `pnpm-workspace.yaml`. Timing evidence gates on Node
 major 24 and records the exact patch as an observation, so any `>=24.13.0 <25` runtime can
 run the package tests.

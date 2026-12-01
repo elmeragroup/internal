@@ -17,7 +17,7 @@ import { defineRule } from "@oxlint/plugins";
 const DIRECTIVE = /^\s*(?:oxlint|eslint)-(disable(?:-next-line|-line)?)(?=\s|$)/u;
 
 /*
- * Effect directives, as the pinned `@effect/tsgo` 0.70.0 reads them (`crates/ets_directives/src/parser.rs`,
+ * Effect directives, as the pinned `@effect/tsgo` 0.74.1 reads them (`crates/ets_directives/src/parser.rs`,
  * `collect_effect_directives` and `build_directive_set`; Go twin `internal/directives/parser.go`):
  *
  * - It scans every physical line of the source (the text split at `\n`), blind to comments, strings and templates, so

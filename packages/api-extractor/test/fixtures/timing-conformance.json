@@ -3,7 +3,7 @@
   "command": "node scripts/timing.ts --plan issue14 --check",
   "runtime": {
     "node": "24.14.0",
-    "compiler": "tsrs@0.25.0-ts7.1.0-beta",
+    "compiler": "tsrs@7.1.0-beta.tsrs5",
     "typescript": "7.1.0-beta"
   },
   "baseline": {
@@ -42,22 +42,22 @@
       },
       "measured": {
         "requestCount": 148,
-        "roundTripMs": 40.975333999999634,
-        "bytesSent": 44758,
-        "bytesReceived": 84783,
-        "serverTimeMs": 35.53825199999998,
-        "transportOverheadMs": 5.437081999999656,
+        "roundTripMs": 41.74282399999984,
+        "bytesSent": 49456,
+        "bytesReceived": 91587,
+        "serverTimeMs": 36.39445399999994,
+        "transportOverheadMs": 5.348369999999903,
         "nodesMaterialized": 92,
         "sourceFilesFetched": 1,
         "nodesFetched": 97
       },
       "delta": {
         "requestCount": -27,
-        "roundTripMs": 2.916160999999363,
-        "bytesSent": 12357,
-        "bytesReceived": 51480,
-        "serverTimeMs": 11.156915000000001,
-        "transportOverheadMs": -8.240754000000639,
+        "roundTripMs": 3.6836509999995712,
+        "bytesSent": 17055,
+        "bytesReceived": 58284,
+        "serverTimeMs": 12.013116999999962,
+        "transportOverheadMs": -8.32946600000039,
         "nodesMaterialized": 6,
         "sourceFilesFetched": 0,
         "nodesFetched": 0
@@ -79,22 +79,22 @@
       },
       "measured": {
         "requestCount": 83,
-        "roundTripMs": 32.74520600000005,
-        "bytesSent": 22980,
-        "bytesReceived": 71520,
-        "serverTimeMs": 28.346330999999992,
-        "transportOverheadMs": 4.398875000000061,
+        "roundTripMs": 36.16495800000013,
+        "bytesSent": 25518,
+        "bytesReceived": 77496,
+        "serverTimeMs": 31.47437399999998,
+        "transportOverheadMs": 4.690584000000147,
         "nodesMaterialized": 68,
         "sourceFilesFetched": 1,
         "nodesFetched": 71
       },
       "delta": {
         "requestCount": -31,
-        "roundTripMs": 4.408466999999348,
-        "bytesSent": 48,
-        "bytesReceived": 48943,
-        "serverTimeMs": 7.631998000000017,
-        "transportOverheadMs": -3.223531000000669,
+        "roundTripMs": 7.828218999999422,
+        "bytesSent": 2586,
+        "bytesReceived": 54919,
+        "serverTimeMs": 10.760041000000005,
+        "transportOverheadMs": -2.931822000000583,
         "nodesMaterialized": 4,
         "sourceFilesFetched": 0,
         "nodesFetched": 0
@@ -116,22 +116,22 @@
       },
       "measured": {
         "requestCount": 187,
-        "roundTripMs": 35.7723270000003,
-        "bytesSent": 66520,
-        "bytesReceived": 999404,
-        "serverTimeMs": 29.815667999999953,
-        "transportOverheadMs": 5.95665900000035,
+        "roundTripMs": 40.78670799999986,
+        "bytesSent": 72982,
+        "bytesReceived": 1007684,
+        "serverTimeMs": 32.46703899999996,
+        "transportOverheadMs": 8.319668999999905,
         "nodesMaterialized": 152,
         "sourceFilesFetched": 3,
         "nodesFetched": 17853
       },
       "delta": {
         "requestCount": -53,
-        "roundTripMs": 1.5749630000002526,
-        "bytesSent": 22557,
-        "bytesReceived": 55093,
-        "serverTimeMs": 5.169992999999955,
-        "transportOverheadMs": -3.595029999999703,
+        "roundTripMs": 6.589343999999812,
+        "bytesSent": 29019,
+        "bytesReceived": 63373,
+        "serverTimeMs": 7.82136399999996,
+        "transportOverheadMs": -1.2320200000001478,
         "nodesMaterialized": -2,
         "sourceFilesFetched": -6,
         "nodesFetched": -6220
@@ -153,25 +153,25 @@
       },
       "measured": {
         "requestCount": 433,
-        "roundTripMs": 52.29762799999969,
-        "bytesSent": 112608,
-        "bytesReceived": 3162508,
-        "serverTimeMs": 43.14322000000001,
-        "transportOverheadMs": 9.154407999999684,
+        "roundTripMs": 54.947717000000125,
+        "bytesSent": 124518,
+        "bytesReceived": 3272147,
+        "serverTimeMs": 45.774663999999966,
+        "transportOverheadMs": 9.17305300000016,
         "nodesMaterialized": 293,
         "sourceFilesFetched": 4,
-        "nodesFetched": 41294
+        "nodesFetched": 41311
       },
       "delta": {
         "requestCount": -135,
-        "roundTripMs": -26.781710000000317,
-        "bytesSent": 5902,
-        "bytesReceived": -8090333,
-        "serverTimeMs": -14.198818999999972,
-        "transportOverheadMs": -12.582891000000345,
+        "roundTripMs": -24.131620999999882,
+        "bytesSent": 17812,
+        "bytesReceived": -7980694,
+        "serverTimeMs": -11.567375000000013,
+        "transportOverheadMs": -12.56424599999987,
         "nodesMaterialized": -869,
         "sourceFilesFetched": -1,
-        "nodesFetched": -147733
+        "nodesFetched": -147716
       }
     }
   ],
@@ -189,25 +189,25 @@
     },
     "measured": {
       "requestCount": 851,
-      "roundTripMs": 161.79049499999968,
-      "bytesSent": 246866,
-      "bytesReceived": 4318215,
-      "serverTimeMs": 136.84347099999994,
-      "transportOverheadMs": 24.94702399999975,
+      "roundTripMs": 173.64220699999996,
+      "bytesSent": 272474,
+      "bytesReceived": 4448914,
+      "serverTimeMs": 146.11053099999984,
+      "transportOverheadMs": 27.531676000000115,
       "nodesMaterialized": 605,
       "sourceFilesFetched": 9,
-      "nodesFetched": 59315
+      "nodesFetched": 59332
     },
     "delta": {
       "requestCount": -246,
-      "roundTripMs": -17.882119000001353,
-      "bytesSent": 40864,
-      "bytesReceived": -7934817,
-      "serverTimeMs": 9.760086999999999,
-      "transportOverheadMs": -27.64220600000136,
+      "roundTripMs": -6.030407000001077,
+      "bytesSent": 66472,
+      "bytesReceived": -7804118,
+      "serverTimeMs": 19.0271469999999,
+      "transportOverheadMs": -25.057554000000994,
       "nodesMaterialized": -861,
       "sourceFilesFetched": -7,
-      "nodesFetched": -153953
+      "nodesFetched": -153936
     }
   },
   "stopConditions": {
@@ -226,7 +226,7 @@
       "measuredAggregateRequestCount": 851,
       "maxAggregateRequestCount": 851,
       "baselineAggregateBytesReceived": 12253032,
-      "measuredAggregateBytesReceived": 4318215,
+      "measuredAggregateBytesReceived": 4448914,
       "maxAggregateBytesReceived": 5563360,
       "evidence": "each fixture runs in a fresh public-seam timing session like the Issue 02 baseline; semantic counters are exact, wall-clock fields are observational, and the live and stored aggregate request count and bytes received are checked against the catalog ceilings"
     }

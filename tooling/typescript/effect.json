@@ -94,6 +94,8 @@
           "globalRandomInEffect": "error",
           "globalTimersInEffect": "error",
           "processEnvInEffect": "error",
+          "promiseAllInEffect": "error",
+          "promiseRaceInEffect": "error",
           // The extractor classifies a value thrown across its synchronous compiler seam with `instanceof` on its
           // tagged error classes (src/extractor.ts, src/backend/service.ts); `Schema.is` also validates fields, so the
           // swap is not behaviour-identical. Re-enabled by the tagged-errors layer, which replaces that classification.
@@ -142,6 +144,7 @@
           "flatMapConditionalToFilterOrFail": "error",
           "flatMapIdentityToFlatten": "error",
           "flatMapIgnoredParamToAndThen": "error",
+          "flatMapMapToZipWith": "error",
           "flatMapProvideServiceToProvideServiceEffect": "error",
           "flatMapToMap": "error",
           "flatMapToTap": "error",
@@ -168,6 +171,7 @@
           "resultMatchToFromResult": "error",
           "runOfExitToRunExit": "error",
           "schemaStructWithTag": "error",
+          "sqlTaggedRowTypeToSqlSchema": "error",
           "suspendFailToFailSync": "error",
           "syncToSucceed": "error",
           "timeoutCatchTagToTimeoutOrElse": "error",
@@ -179,7 +183,7 @@
           "preferNamespaceImport": "error",
           "serviceNotAsClass": "error",
           // A service key is `elmera/<package>/<Service>` (src/backend/service.ts, src/extractor.ts); no keyPatterns
-          // formula of @effect/tsgo 0.70.0 produces it (each starts with the full package name or with none), and a key
+          // formula of @effect/tsgo 0.74.1 produces it (each starts with the full package name or with none), and a key
           // is the service's runtime identity.
           "deterministicKeys": "off",
           // Effect.fn gives each operation a span and a name, the operation design of the services layer, which

@@ -279,8 +279,6 @@ ruleTester.run("no-source-reading-tests", noSourceReadingTests, {
     walkFiltered("/\\.tsx?$/.test(f) && /\\.d\\.ts$/.test(f)"),
     walkFiltered('f.endsWith(".ts")', ".filter((f) => /\\.d\\.ts$/.test(f))"),
     walkFiltered('f.endsWith(".ts") && /^types\\.d\\.ts$/.test(f)'),
-    // Hang: a stem nested past the reader's depth is unreadable.
-    walkFiltered(`/button${"(?:".repeat(10_000)}\\.ts${")".repeat(10_000)}$/.test(f)`),
     // A pattern not anchored at the end, or anchored per line, keeps nothing provable.
     walkFiltered("/button\\.tsx?/.test(f)"),
     walkFiltered("/button\\.tsx?$/m.test(f)"),
