@@ -5,6 +5,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 
+import { withoutReleaseCredentials } from "./credentials.ts";
 import { lift } from "./errors.ts";
 import type { ReleaseError } from "./errors.ts";
 import { readJson } from "./json.ts";
@@ -58,7 +59,8 @@ export function changesetBaseBranch(checkoutRoot: string): string {
  * Passing `--since` is not a substitute: it also filters out every changeset added before that ref,
  * which would silently plan the wrong version.
  *
- * The CLI binary is resolved from the consuming checkout, never from this package's location.
+ * The CLI binary is resolved from the consuming checkout, never from this package's location. It is
+ * dependency code that needs only the checkout, so it runs without the release credentials.
  */
 export function readReleasePlan(checkoutRoot: string): readonly PlannedRelease[] {
   const planPath = resolve(checkoutRoot, planFileName);
@@ -67,6 +69,7 @@ export function readReleasePlan(checkoutRoot: string): readonly PlannedRelease[]
     execFileSync(process.execPath, [changesetBin(checkoutRoot), "status", "--output", planPath], {
       cwd: checkoutRoot,
       encoding: "utf8",
+      env: withoutReleaseCredentials(process.env),
       stdio: "pipe",
     });
     return readJson(planPath, ChangesetPlan).releases;

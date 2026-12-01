@@ -3,6 +3,7 @@ export {
   assertReleaseVersion,
   checkReleasePr,
   readManifestVersion,
+  RELEASE_CREDENTIAL_ENV,
   releaseCheckedCommit,
   resolveReleasePackage,
   retryRelease,

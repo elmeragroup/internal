@@ -103,6 +103,10 @@ Needed when operations run, not at import:
   location, for `checkReleasePr` and `releaseCheckedCommit` (not for `retryRelease`). Planning uses
   `status --output` with a relative plan file and does not pass `--since`. The base branch must
   already be the remote-tracking name in `.changeset/config.json` (`origin/main` for Internal).
+  Planning needs only the checkout, so the engine runs this Changesets child without the release
+  credentials: every variable in `RELEASE_CREDENTIAL_ENV` (`GH_TOKEN`, `GITHUB_TOKEN`,
+  `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `NODE_AUTH_TOKEN`, `NPM_TOKEN`)
+  is removed from its environment. A pack adapter can strip the same list around its own children.
 - GitHub repository and token (`GITHUB_REPOSITORY`, `GH_TOKEN`) for publication and retry. Not
   required for `checkReleasePr`. `GH_TOKEN` is not declared in `turbo.json`: release operations and
   the tests that clear it do not read the token inside Turbo tasks, and declaring it would hand the

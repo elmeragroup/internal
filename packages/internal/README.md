@@ -133,6 +133,11 @@ adapter; Git, GitHub, and npm use production defaults inside the engine, reading
 `GITHUB_REPOSITORY` when an operation runs. The transport seam used by tests stays internal to the
 private release package.
 
+`RELEASE_CREDENTIAL_ENV` names the environment variables that let a process act as the publish job:
+the GitHub tokens, the OIDC request pair for npm trusted publishing, and the npm tokens. The engine
+runs its own `changeset status` child without them. A pack-and-verify adapter can remove the same
+names from the environment of the build and pack commands it runs.
+
 ```ts
 type PackAndVerify = {
   pack: (intent: ReleaseIntent) => Uint8Array;

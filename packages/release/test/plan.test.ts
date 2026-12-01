@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { readJson } from "../src/json.ts";
 import { changesetBaseBranch, plannedCanaryBase, readReleasePlan } from "../src/plan.ts";
@@ -181,6 +181,49 @@ describe("changeset planning failures", () => {
         expect(() =>
           Effect.runSync(plannedCanaryBase(assertStableReleaseVersion("0.2.9"), packageName, workspace.path))
         ).toThrow(`The release plan for ${packageName} has no newVersion`);
+      });
+    },
+    workspaceTimeout
+  );
+});
+
+describe("changeset planning credentials", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // The publish job's write token, the OIDC request pair npm exchanges for a publish token, and the
+  // npm tokens. Planning reads only the checkout, so the Changesets child must see none of them.
+  const publishCredentials = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "NODE_AUTH_TOKEN",
+    "NPM_TOKEN",
+  ];
+
+  it(
+    "runs Changesets without the publish job's credentials",
+    () => {
+      withGitWorkspace("elmera-release-plan-", (workspace) => {
+        for (const name of publishCredentials) vi.stubEnv(name, "test-credential");
+        // A variable the child needs nothing from, to show the environment still reaches it.
+        vi.stubEnv("ELMERA_PLAN_TEST_KEPT", "kept");
+        // The fake records the variable names it sees and writes an empty plan; the test judges them.
+        writeFakeChangesets(
+          workspace.path,
+          [
+            'const fs = require("node:fs");',
+            'fs.writeFileSync("child-env.json", JSON.stringify(Object.keys(process.env)));',
+            'fs.writeFileSync(process.argv[process.argv.indexOf("--output") + 1], JSON.stringify({ releases: [] }));',
+            "",
+          ].join("\n")
+        );
+        expect(readReleasePlan(workspace.path)).toEqual([]);
+        const seen = readJson(join(workspace.path, "child-env.json"), Schema.Array(Schema.String));
+        expect(seen).toContain("ELMERA_PLAN_TEST_KEPT");
+        expect(seen.filter((name) => publishCredentials.includes(name))).toEqual([]);
       });
     },
     workspaceTimeout

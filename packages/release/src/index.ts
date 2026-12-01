@@ -1,3 +1,4 @@
+export { RELEASE_CREDENTIAL_ENV } from "./credentials.ts";
 export type { PackAndVerify } from "./engine.ts";
 export { checkReleasePr, releaseCheckedCommit, retryRelease } from "./engine.ts";
 export { ReleaseError } from "./errors.ts";
