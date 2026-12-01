@@ -3,7 +3,7 @@
  * uses, the OIDC request pair npm exchanges for a trusted-publishing token, and the npm tokens. A
  * child process that runs dependency code and does not publish runs without them.
  */
-export const RELEASE_CREDENTIAL_ENV = [
+const RELEASE_CREDENTIAL_ENV = [
   "GH_TOKEN",
   "GITHUB_TOKEN",
   "ACTIONS_ID_TOKEN_REQUEST_TOKEN",

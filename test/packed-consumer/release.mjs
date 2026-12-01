@@ -47,7 +47,6 @@ assert.ok(release.readManifestVersion);
 assert.ok(release.assertReleaseVersion);
 assert.ok(release.assertCanaryReleaseVersion);
 assert.ok(release.ReleaseError);
-assert.ok(release.RELEASE_CREDENTIAL_ENV.includes("ACTIONS_ID_TOKEN_REQUEST_TOKEN"));
 assert.deepEqual(listConsumerFiles(consumerRoot), beforeImport);
 if (previousToken === undefined) delete process.env.GH_TOKEN;
 else process.env.GH_TOKEN = previousToken;
