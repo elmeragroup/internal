@@ -41,7 +41,7 @@ contract must hold; this repository's `test/extractor-lint-policy.test.mjs` reje
 in `packages/api-extractor`.
 
 An `@effect/tsgo` directive that relaxes a rule (`:off`, `:skip-file`, or a severity below `error`)
-needs the same reason. The rule reads directives as `@effect/tsgo` 0.70.0 does (its doc comment
+needs the same reason. The rule reads directives as `@effect/tsgo` 0.74.1 does (its doc comment
 cites the parser): the leftmost match on every physical source line, comments, strings and
 templates alike. Every `rule:severity` pair before `--` counts as a rule it names, and so does
 every relaxing `rule:severity` pair after `--`, which `@effect/tsgo` still applies; a pair after
