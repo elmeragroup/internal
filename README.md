@@ -144,7 +144,9 @@ all pending changesets were consumed. It never publishes a missing stable versio
 later ordinary commit reaches main.
 
 The release commit runs the full main checks, then the publisher packs and verifies its stable
-archive. A stable retry may publish an older version without moving `latest` backward.
+archive. A stable retry may publish an older version without moving `latest` backward. The first
+stable replaces the `0.0.0-stage` placeholder npm puts on `latest` when staged publishing creates
+a package name.
 
 ### Recorded archives and retries
 
