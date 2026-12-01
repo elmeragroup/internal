@@ -182,14 +182,24 @@ function descendantStableSupersedes(
   return false;
 }
 
+/** The placeholder npm tags `latest` with when staged publishing creates a package name. */
+const npmStagePlaceholder = "0.0.0-stage";
+
+/**
+ * Whether a stable moves `latest`. An older stable on `latest` yields to a newer stable. A legacy
+ * canary yields to a stable at or past its base. npm's staged-publishing placeholder yields to any
+ * stable. Any other version on `latest` is one this engine never cuts, so planning fails closed.
+ */
 function stableTakesLatest(release: StableIntent, registry: Registry): boolean {
   const current = registry.tags.get(distTagFor(release.channel));
   if (current === undefined) return true;
   if (current === release.version) return false;
-  if (!isStableReleaseVersion(current)) {
+  if (isStableReleaseVersion(current)) return compareStableVersions(release.version, current) > 0;
+  if (isCanaryReleaseVersion(current)) {
     return compareStableVersions(release.version, parseCanaryVersion(current).base) >= 0;
   }
-  return compareStableVersions(release.version, current) > 0;
+  if (current === npmStagePlaceholder) return true;
+  throw new Error(`npm latest holds ${current}, which is neither a stable nor a canary release`);
 }
 
 function canaryTakesTag(release: CanaryIntent, registry: Registry): boolean {

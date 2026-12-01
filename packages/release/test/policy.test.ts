@@ -237,6 +237,30 @@ describe("publication plan", () => {
     });
   });
 
+  it("lets the first stable replace the placeholder npm tags latest with under staged publishing", () => {
+    // npm's staged publishing creates a new name with a public `0.0.0-stage` stub on `latest`
+    // (observed on @elmeragroup/intl, 2026-11-30); the stub is neither a stable nor a canary.
+    const published = registry();
+    published.versions.set("0.0.0-stage", { integrity: "stub" });
+    published.tags.set("latest", "0.0.0-stage");
+    expect(publicationPlan(verifiedRelease("0.1.0"), published)).toEqual({
+      kind: "publish",
+      upload: true,
+      promote: true,
+    });
+  });
+
+  it("refuses a stable retry over a prerelease on latest that this engine never cuts", () => {
+    // README (Choosing a stable release): a stable retry may publish an older version without
+    // moving `latest` backward; only the `0.0.0-stage` placeholder yields unconditionally.
+    const retried = verifiedRelease("1.2.0");
+    const published = registry();
+    published.versions.set(retried.version, { commit: retried.commit, integrity: retried.integrity });
+    published.versions.set("2.0.0-rc.1", { integrity: "registry-rc" });
+    published.tags.set("latest", "2.0.0-rc.1");
+    expect(() => publicationPlan(retried, published, () => false)).toThrow("2.0.0-rc.1");
+  });
+
   it("only advances a legacy canary without commit metadata", () => {
     const published = registry();
     published.tags.set("canary", "0.1.1-canary.1");
