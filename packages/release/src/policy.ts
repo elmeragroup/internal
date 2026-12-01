@@ -184,8 +184,8 @@ function descendantStableSupersedes(
 
 /**
  * Whether a stable moves `latest`. A legacy canary on `latest` yields to a stable at or past its base.
- * Any other version this engine never cuts, such as the `0.0.0-stage` placeholder npm puts on `latest`
- * when a name is created by staged publishing, holds no release order, so the first stable replaces it.
+ * Any other version is one this engine never cuts, such as the `0.0.0-stage` placeholder npm puts on
+ * `latest` when a name is created by staged publishing; a stable replaces it whatever its semver order.
  */
 function stableTakesLatest(release: StableIntent, registry: Registry): boolean {
   const current = registry.tags.get(distTagFor(release.channel));
