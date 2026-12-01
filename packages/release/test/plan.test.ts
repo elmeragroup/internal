@@ -224,6 +224,8 @@ describe("changeset planning credentials", () => {
         const seen = readJson(join(workspace.path, "child-env.json"), Schema.Array(Schema.String));
         expect(seen).toContain("ELMERA_PLAN_TEST_KEPT");
         expect(seen.filter((name) => publishCredentials.includes(name))).toEqual([]);
+        // The scrub copies the environment: later npm commands in this process still need the credentials.
+        for (const name of publishCredentials) expect(process.env[name]).toBe("test-credential");
       });
     },
     workspaceTimeout
