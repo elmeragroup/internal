@@ -182,14 +182,20 @@ function descendantStableSupersedes(
   return false;
 }
 
+/**
+ * Whether a stable moves `latest`. A legacy canary on `latest` yields to a stable at or past its base.
+ * Any other version this engine never cuts, such as the `0.0.0-stage` placeholder npm puts on `latest`
+ * when a name is created by staged publishing, holds no release order, so the first stable replaces it.
+ */
 function stableTakesLatest(release: StableIntent, registry: Registry): boolean {
   const current = registry.tags.get(distTagFor(release.channel));
   if (current === undefined) return true;
   if (current === release.version) return false;
-  if (!isStableReleaseVersion(current)) {
+  if (isStableReleaseVersion(current)) return compareStableVersions(release.version, current) > 0;
+  if (isCanaryReleaseVersion(current)) {
     return compareStableVersions(release.version, parseCanaryVersion(current).base) >= 0;
   }
-  return compareStableVersions(release.version, current) > 0;
+  return true;
 }
 
 function canaryTakesTag(release: CanaryIntent, registry: Registry): boolean {

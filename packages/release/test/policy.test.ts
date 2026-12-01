@@ -237,6 +237,19 @@ describe("publication plan", () => {
     });
   });
 
+  it("lets the first stable replace the placeholder npm tags latest with under staged publishing", () => {
+    // npm's staged publishing creates a new name with a public `0.0.0-stage` stub on `latest`
+    // (observed on @elmeragroup/intl, 2026-11-30); the stub is neither a stable nor a canary.
+    const published = registry();
+    published.versions.set("0.0.0-stage", { integrity: "stub" });
+    published.tags.set("latest", "0.0.0-stage");
+    expect(publicationPlan(verifiedRelease("0.1.0"), published)).toEqual({
+      kind: "publish",
+      upload: true,
+      promote: true,
+    });
+  });
+
   it("only advances a legacy canary without commit metadata", () => {
     const published = registry();
     published.tags.set("canary", "0.1.1-canary.1");
