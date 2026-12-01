@@ -12,7 +12,7 @@ catalog:
   effect: 4.1.7
   # The Effect language service: an Effect-patched tsrs and oxlint binding, run by `pnpm lint:effect`
   # through the `effect-tsgo` proxy. Each release supports exact tsrs and oxlint versions (the "Supported
-  # Package Versions" table in its README); 0.74.1 supports tsrs 7.1.0-beta.tsrs5 and oxlint 1.95.0.
+  # Package Versions" table in its README).
   # Bump it with tsrs and oxlint, and decide each rule it adds in tooling/typescript/effect.json.
   "@effect/tsgo": 0.74.1
   oxfmt: 0.80.0

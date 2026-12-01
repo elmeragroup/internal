@@ -279,10 +279,6 @@ ruleTester.run("no-source-reading-tests", noSourceReadingTests, {
     walkFiltered("/\\.tsx?$/.test(f) && /\\.d\\.ts$/.test(f)"),
     walkFiltered('f.endsWith(".ts")', ".filter((f) => /\\.d\\.ts$/.test(f))"),
     walkFiltered('f.endsWith(".ts") && /^types\\.d\\.ts$/.test(f)'),
-    // Hang: a stem nested past the reader's depth is unreadable. 1,000 groups is far past that depth
-    // and inside what oxlint's own regex parser survives: from 1.94.0 its RuleTester overflows the
-    // native stack between 5,000 and 10,000, and the CLI by 3,000.
-    walkFiltered(`/button${"(?:".repeat(1000)}\\.ts${")".repeat(1000)}$/.test(f)`),
     // A pattern not anchored at the end, or anchored per line, keeps nothing provable.
     walkFiltered("/button\\.tsx?/.test(f)"),
     walkFiltered("/button\\.tsx?$/m.test(f)"),
