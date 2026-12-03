@@ -147,3 +147,20 @@ repository from its own path.
 The package is ESM-only. Installation includes the pinned compiler and Effect runtime, while
 consumer bundlers can remove unused exports. Browser-safe helpers must have separate entries;
 the root is reserved for artifact generation.
+
+<a id="effect-version"></a>
+
+## Match the pinned `effect` version
+
+`@elmeragroup/internal/api-extractor` and `@elmeragroup/internal/release` export Effect values,
+layers, schemas and services typed by the package's own `effect` dependency, which is pinned to an
+exact version. Code that composes them with its own `effect`, such as providing a layer, running an
+effect or decoding with a schema, must depend on that same exact version. With two versions
+installed, each copy declares its own types, and type-checking fails where values from the two
+copies meet. Read the pin with `npm view @elmeragroup/internal@<version> dependencies.effect` and
+set your `effect` to it whenever you upgrade this package. Importing only the plain data types,
+such as `ExtractionResult`, or calling the plain functions, such as `assertReleaseVersion`, does not
+require the match. The artifact entries (`@elmeragroup/internal`, `/api-artifacts` and
+`/api-artifacts/model`) expose Promises and plain data, and the lint entries do not load Effect, so
+they impose no `effect` version. The rule binds the code that calls these entries, not a TypeScript
+project they analyze.

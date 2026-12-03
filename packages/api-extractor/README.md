@@ -9,7 +9,10 @@ This private workspace is bundled into `@elmeragroup/internal/api-extractor`. Th
 ## Use the extractor
 
 Create one scoped `ProjectExtractor` layer for a TypeScript project, then call `extractModule` for
-files included by that project's `tsconfig.json`.
+files included by that project's `tsconfig.json`. The code that composes `ProjectExtractor` with
+its own `effect`, as below, must depend on the exact `effect` version `@elmeragroup/internal` pins.
+The requirement binds that calling code, not the project being analyzed. See
+[Match the pinned `effect` version](../internal/README.md#effect-version).
 
 ```ts
 import { Effect } from "effect";
@@ -284,10 +287,10 @@ From `packages/api-extractor`, create the ignored development references with:
 git clone https://github.com/michaldudak/typescript-api-extractor.git ../../.ref/typescript-api-extractor
 git -C ../../.ref/typescript-api-extractor checkout --detach e145350
 git clone https://github.com/Effect-TS/effect.git ../../.ref/effect
-git -C ../../.ref/effect checkout --detach effect@4.1.7
+git -C ../../.ref/effect checkout --detach effect@4.2.0
 ```
 
-The Effect reference resolves to commit `a941c311b27b97c58ab30cfa0eb8774f2da1baa8`. Runtime
+The Effect reference resolves to commit `b16fde22dd9ade441a56c0b05006b171cf3a31a8`. Runtime
 `effect` remains pinned to that release in `pnpm-workspace.yaml`. Timing evidence gates on Node
 major 24 and records the exact patch as an observation, so any `>=24.13.0 <25` runtime can
 run the package tests.
