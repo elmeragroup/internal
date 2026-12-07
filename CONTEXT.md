@@ -20,7 +20,7 @@ An owned release's durable saved intent and, once prepared, its recorded archive
 _Avoid_: GitHub release, npm version
 
 **Record tag**:
-The lookup key for a record, named after its package: `<package>@v<version>` for stable records and `<package>@canary-<full source commit>` for canary records. Records made before per-package tags keep their legacy tags, `v<version>` and `canary-<commit>`; they stay readable, are never rewritten, and belong to the package their GitHub release title (`<package> <version>`) names. A legacy record whose title names no package, or a version other than its body's, fails closed until its title is fixed.
+The lookup key for a record, named after its package: `<package>@v<version>` for stable records and `<package>@canary-<full source commit>` for canary records. Records made before per-package tags keep their legacy tags, `v<version>` and `canary-<commit>`; they stay readable, are never rewritten, and belong to the package their GitHub release title (`<package> <version>`) names. A legacy record whose title names no package, or a version other than its body's, fails closed until its title is fixed. A record tag holds one GitHub release; a tag holding several fails closed, for any package whose record it could hold, until all but one are moved off it.
 
 **Record namespace**:
 The tags the store reads as record tags: `v<version>`, `canary-<commit>`, `<package>@v<version>` and `<package>@canary-<commit>`. Moving a GitHub release to any other tag, such as `retired/v1.2.0`, takes it out of every lookup without deleting it; that is how a release blocking a record is set aside.

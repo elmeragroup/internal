@@ -22,7 +22,6 @@ import type { ReleaseEnvironment } from "../src/github.ts";
 import type { CommitSha, ReleaseIntent, VerifiedRelease } from "../src/intent.ts";
 import type { Registry } from "../src/npm.ts";
 import type { CommitAncestry } from "../src/policy.ts";
-import { recordLookup } from "../src/record-tag.ts";
 import type { RecordLookup } from "../src/record-tag.ts";
 import type { ReleaseStore, SavedRelease } from "../src/store.ts";
 import type { TestedVersions } from "../src/tested-versions.ts";
@@ -73,10 +72,6 @@ function logicalKey(lookup: RecordLookup): string {
   return lookup.channel === "stable" ? `stable:${lookup.version}` : `canary:${lookup.commit}`;
 }
 
-function intentKey(intent: ReleaseIntent): string {
-  return intent.channel === "stable" ? `stable:${intent.version}` : `canary:${intent.commit}`;
-}
-
 /** A record of `pkg` under its scoped tag, as the harness store holds it. */
 function savedRecord(id: number, intent: ReleaseIntent, asset: SavedRelease["asset"]): SavedRelease {
   const tag =
@@ -104,7 +99,7 @@ function savedRecord(id: number, intent: ReleaseIntent, asset: SavedRelease["ass
 function harness(options: HarnessOptions = {}) {
   const registry = options.registry ?? emptyRegistry();
   const byKey = new Map<string, SavedRelease>(
-    (options.seed ?? []).map((saved) => [intentKey(saved.intent), saved])
+    (options.seed ?? []).map((saved) => [logicalKey(saved.intent), saved])
   );
   const outcome: Outcome = {
     created: [],
@@ -123,7 +118,7 @@ function harness(options: HarnessOptions = {}) {
     findByTag: (tag) =>
       Effect.sync(() => {
         outcome.storeCalls += 1;
-        return byKey.get(logicalKey(recordLookup(tag)));
+        return byKey.get(logicalKey(tag));
       }),
     findRecord: (lookup) =>
       Effect.sync(() => {
@@ -133,19 +128,19 @@ function harness(options: HarnessOptions = {}) {
     create: (intent, tested) =>
       Effect.sync(() => {
         outcome.storeCalls += 1;
-        const existing = byKey.get(intentKey(intent));
+        const existing = byKey.get(logicalKey(intent));
         if (existing !== undefined) return existing;
         outcome.created.push(intent);
         outcome.createdTested.push(tested);
         const saved = { ...savedRecord(byKey.size + 1, intent, { state: "missing" }), tested };
-        byKey.set(intentKey(intent), saved);
+        byKey.set(logicalKey(intent), saved);
         return saved;
       }),
     upload: (release, bytes) =>
       Effect.sync(() => {
         outcome.uploaded.push(bytes);
         const saved: SavedRelease = { ...release, asset: { state: "uploaded", id: releaseAssetId(9) } };
-        byKey.set(intentKey(saved.intent), saved);
+        byKey.set(logicalKey(saved.intent), saved);
         return saved;
       }),
     download: (release) =>

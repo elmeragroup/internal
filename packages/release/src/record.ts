@@ -184,37 +184,24 @@ function matchesTag(intent: ReleaseIntent, tag: RecordTag): boolean {
   return tag.channel === "stable" ? intent.version === tag.version : intent.commit === tag.commit;
 }
 
-type BodyResult =
-  | { readonly ok: true; readonly intent: ReleaseIntent; readonly tested: TestedVersions | undefined }
-  | { readonly ok: false; readonly reason: string };
+/** What a record body holds besides its package. */
+type RecordContent = Pick<RecordBody, "intent" | "tested">;
 
-/** Schema 2 under a scoped tag, naming the tag's package, channel and version or commit. */
-function scopedBody(body: string, tag: RecordTag & { generation: "scoped" }): BodyResult {
-  try {
-    const record = parseRecordBody(body);
-    if (record.packageName !== tag.packageName) {
-      return { ok: false, reason: `Record body names package ${record.packageName}, not ${tag.packageName}` };
-    }
-    if (!matchesTag(record.intent, tag))
-      return { ok: false, reason: "Release tag does not match its intent" };
-    return { ok: true, intent: record.intent, tested: record.tested };
-  } catch (cause) {
-    return { ok: false, reason: cause instanceof Error ? cause.message : unreadableRecord };
+/** Schema 2 under a scoped tag, naming the tag's package. Throws why the body is damaged. */
+function scopedBody(body: string, tag: RecordTag & { generation: "scoped" }): RecordContent {
+  const record = parseRecordBody(body);
+  if (record.packageName !== tag.packageName) {
+    throw new Error(`Record body names package ${record.packageName}, not ${tag.packageName}`);
   }
+  return record;
 }
 
 /** Schema 1 (marked or unmarked) under a legacy tag; a schema-2 body there is damaged. */
-function legacyBody(body: string, probe: BodyProbe | undefined, tag: RecordTag): BodyResult {
+function legacyBody(body: string, probe: BodyProbe | undefined, tag: RecordTag): RecordContent {
   if (probe?.schema === 2) {
-    return { ok: false, reason: `A schema-2 record body cannot live under legacy tag ${recordTagText(tag)}` };
+    throw new Error(`A schema-2 record body cannot live under legacy tag ${recordTagText(tag)}`);
   }
-  try {
-    const intent = parseIntent(body);
-    if (!matchesTag(intent, tag)) return { ok: false, reason: "Release tag does not match its intent" };
-    return { ok: true, intent, tested: undefined };
-  } catch (cause) {
-    return { ok: false, reason: cause instanceof Error ? cause.message : unreadableRecord };
-  }
+  return { intent: parseIntent(body), tested: undefined };
 }
 
 /**
@@ -266,19 +253,23 @@ export function classifyReleaseRecord(
   const tag = decodeRecordTag(tagName);
   if (tag === undefined) return { kind: "ignored" };
   const probe = tryParseBody(body);
-  if (tag.generation === "scoped") {
-    if (probe?.owner !== releaseRecordOwner) return { kind: "foreign", tag };
-    const result = scopedBody(body, tag);
-    return result.ok
-      ? { kind: "valid", tag, packageName: tag.packageName, intent: result.intent, tested: result.tested }
-      : { kind: "damaged", tag, packageName: tag.packageName, reason: result.reason };
+  const scoped = tag.generation === "scoped";
+  if (scoped ? probe?.owner !== releaseRecordOwner : !ownsLegacyTag(probe, assetNames)) {
+    return { kind: "foreign", tag };
   }
-  if (!ownsLegacyTag(probe, assetNames)) return { kind: "foreign", tag };
-  const packageName = legacyAttribution(tag, title, probe);
-  const result = legacyBody(body, probe, tag);
-  return result.ok
-    ? { kind: "valid", tag, packageName, intent: result.intent, tested: undefined }
-    : { kind: "damaged", tag, packageName, reason: result.reason };
+  const packageName = scoped ? tag.packageName : legacyAttribution(tag, title, probe);
+  try {
+    const { intent, tested } = scoped ? scopedBody(body, tag) : legacyBody(body, probe, tag);
+    if (!matchesTag(intent, tag)) throw new Error("Release tag does not match its intent");
+    return { kind: "valid", tag, packageName, intent, tested };
+  } catch (cause) {
+    return {
+      kind: "damaged",
+      tag,
+      packageName,
+      reason: cause instanceof Error ? cause.message : unreadableRecord,
+    };
+  }
 }
 
 /** The recorded archive's presence on a release, with the asset identity when one exists. */

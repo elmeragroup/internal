@@ -202,20 +202,30 @@ Planning looks up a package's record for a stable version or canary commit under
 and its legacy tag. Two records for one release fail closed, naming both tags, the state of each,
 and how to unblock the lookup (below). A foreign release or another package's record on the legacy tag does not block
 the scoped tag. A retry looks up its exact tag and fails the same way when the release also has a
-record of this package under the other tag. Canary reservations count only this package's records,
-scoped and legacy.
+record of this package under the other tag. Both lookups read the two tags alike: when one holds
+this package's record and the other holds a damaged record, a record whose title names no package,
+or a foreign release on the scoped tag, both fail as two records for one release. Canary
+reservations count only this package's records, scoped and legacy.
+
+GitHub allows several releases on one tag. A record tag that holds more than one fails every
+lookup that reads it, naming the tag and each release's state. Reservations, and planning on the
+legacy tag, skip it as they skip a single release when none of its releases could be this
+package's, because each is foreign or another package's record. So a duplicate on a sibling's tag
+never fails this package.
 
 Every fail-closed message names the GitHub release to fix (`gh release view <tag>` identifies it)
 and states whether it is a draft or published and whether it holds an uploaded `release.tgz` or
 other uploaded assets, read from the release itself whatever its owner marker, body, or title. A
-message suggests deleting a release only when it is an owned draft with no uploaded assets at all; a
-published release is history and an uploaded archive may be the only copy, so neither is ever
-deleted.
+message suggests deleting a release only when it is an owned draft, attributed to a package, with no
+uploaded assets at all. A published release is history and an uploaded archive may be the only
+copy, so neither is ever deleted; a release whose title names no package may be another package's
+record, such as a sibling's canary reservation, so it is never deleted either.
 
 - A release on the requested tag that cannot be used is repaired: download a copy of its uploaded
-  assets, then fix its body or title. For a legacy record whose title names no package, read the
-  package name from the archive's `package/package.json` and retitle the release
-  `<package> <version>`.
+  assets, then fix its body or title. For a legacy record whose title names no package, retitle the
+  release `<package> <version>` with the package it belongs to, reading the package name from the
+  archive's `package/package.json` when it holds one, or move it to a tag outside the record
+  namespace.
 - A release on the other record tag of the same release blocks the lookup, and repairing its body
   or title would leave it there, still blocking. When it is published or holds any uploaded asset:
   download a copy of every archive involved, decide which record to keep by comparing each
@@ -225,6 +235,12 @@ deleted.
   `<package>@canary-<commit>`. The store ignores non-record tags, so that unblocks the retry. A
   foreign draft with no uploaded assets is moved the same way; an owned draft with none may be
   deleted.
+- When either of the two releases is a legacy record whose title names no package, it may be
+  another package's record, so neither is offered for deletion. Retitle it `<package> <version>`,
+  reading the package name from its archive's `package/package.json` when it holds one, or move it
+  to a tag outside the record namespace.
+- When one record tag holds several releases, none is offered for deletion: decide which is the
+  record, keep it on the tag, and move every other release to a tag outside the record namespace.
 
 Until a damaged record is repaired or moved its tag cannot be found, created, uploaded, or
 completed, and this package's canary planning fails while one of its canary records is damaged,

@@ -69,6 +69,11 @@ const compareWithNpm =
 const moveAside =
   "3. Move the release you do not keep to a tag outside the record namespace (any tag other than v<version>, canary-<commit>, <package>@v<version> or <package>@canary-<commit>), such as retired/<its tag>; the store ignores non-record tags, so that unblocks the retry";
 
+/** The advice to set `tag`'s release aside without deleting it. */
+function retireAside(tag: string): string {
+  return `move it to a tag outside the record namespace (any tag other than v<version>, canary-<commit>, <package>@v<version> or <package>@canary-<commit>), such as retired/${tag}; the store ignores non-record tags`;
+}
+
 describe("durable GitHub release records", () => {
   it("keeps starter lookup and publication retry read-only", async () => {
     const github = fakeGitHub({ releases: [legacyStable({ assets: [starterArchive(2)] })], refs });
@@ -217,6 +222,23 @@ describe("durable GitHub release records", () => {
     });
     expect(await run(store.reservedCanaryVersions())).toEqual(["0.2.0-canary.12"]);
   });
+
+  it.each([
+    [releaseIntent("0.2.0-canary.0"), { [fuse]: "0.2.0" }, "Only a stable record carries tested versions"],
+    [
+      stable,
+      { [fuse]: "0.1.9" },
+      "Tested versions name @acme/fuse 0.1.9, but this release is @acme/fuse 0.2.0",
+    ],
+  ])(
+    "refuses to create a record that breaks the tested rule before any request",
+    async (intent, tested, reason) => {
+      const github = fakeGitHub();
+      await expect(run(github.store(fuse).create(intent, tested))).rejects.toThrow(reason);
+      expect(github.requests).toEqual([]);
+      expect(github.releases).toEqual([]);
+    }
+  );
 });
 
 describe("release asset classification", () => {
@@ -444,7 +466,7 @@ describe("records of several packages in one repository", () => {
     });
     const store = github.store(fuse);
     await expect(run(store.create(stable, undefined))).rejects.toThrow(
-      'Release record v0.2.0 is damaged: release intent is not valid JSON. Its title does not name its package either: it must be "<package> <version>". It is a draft with no uploaded assets: repair its body or title, or delete that draft release and its tag'
+      "Release record v0.2.0 is damaged: release intent is not valid JSON. Its title does not name its package either"
     );
     await expect(run(store.findByTag(tag("v0.2.0")))).rejects.toThrow("v0.2.0 is damaged");
     expect(mutations(github.requests)).toEqual([]);
@@ -517,7 +539,7 @@ describe("records of several packages in one repository", () => {
       "@acme/fuse has two records for one release: v0.2.0 and @acme/fuse@v0.2.0. @acme/fuse@v0.2.0 is damaged: Release tag does not match its intent. v0.2.0 is a draft holding an uploaded release.tgz; @acme/fuse@v0.2.0 is a draft with no uploaded assets. Delete the draft @acme/fuse@v0.2.0 and its tag, which unblocks v0.2.0",
     ],
   ])(
-    "blocks a legacy retry when its scoped counterpart is %s, naming that release as the one to fix",
+    "blocks a retry of either tag and planning alike when the scoped counterpart is %s, naming that release as the one to fix",
     async (_label, fields, message) => {
       const github = fakeGitHub({
         releases: [
@@ -526,10 +548,80 @@ describe("records of several packages in one repository", () => {
         ],
         refs,
       });
-      const failure = await Effect.runPromise(Effect.flip(github.store(fuse).findByTag(tag("v0.2.0"))));
-      expect(failure.message).toBe(message);
+      const store = github.store(fuse);
+      const retry = await Effect.runPromise(Effect.flip(store.findByTag(tag("v0.2.0"))));
+      expect(retry.message).toBe(message);
+      const blockedRetry = await Effect.runPromise(Effect.flip(store.findByTag(tag("@acme/fuse@v0.2.0"))));
+      expect(blockedRetry.message).toBe(message);
+      const planning = await Effect.runPromise(
+        Effect.flip(store.findRecord({ channel: "stable", version: stableVersion }))
+      );
+      expect(planning.message).toBe(message);
     }
   );
+
+  it("blocks planning on this package's damaged legacy record beside its scoped one, as the retry does", async () => {
+    const github = fakeGitHub({
+      releases: [
+        legacyStable({ body: `{"schema":1,"channel":"stable","version":"0.2.0","commit":"main"}` }),
+        release(3, "@acme/fuse@v0.2.0", {
+          body: scopedBody(fuse, "0.2.0"),
+          assets: [uploadedArchive(4, archive)],
+        }),
+      ],
+      refs: { "@acme/fuse@v0.2.0": commit },
+    });
+    const store = github.store(fuse);
+    const message =
+      "@acme/fuse has two records for one release: @acme/fuse@v0.2.0 and v0.2.0. v0.2.0 is damaged: Expected a full commit SHA; received main. @acme/fuse@v0.2.0 is a draft holding an uploaded release.tgz; v0.2.0 is a draft with no uploaded assets. Delete the draft v0.2.0 and its tag, which unblocks @acme/fuse@v0.2.0";
+    const planning = await Effect.runPromise(
+      Effect.flip(store.findRecord({ channel: "stable", version: stableVersion }))
+    );
+    expect(planning.message).toBe(message);
+    const retry = await Effect.runPromise(Effect.flip(store.findByTag(tag("@acme/fuse@v0.2.0"))));
+    expect(retry.message).toBe(message);
+  });
+
+  it("fails closed on a scoped record tag holding two releases, only for its package", async () => {
+    const github = fakeGitHub({
+      releases: [
+        release(2, `@acme/fuse@canary-${commit}`, { body: scopedBody(fuse, "0.4.0-canary.5") }),
+        release(1, `@acme/fuse@canary-${commit}`, { body: scopedBody(fuse, "0.4.0-canary.4") }),
+        release(3, `@acme/fuse-effect@canary-${newerCommit}`, {
+          body: scopedBody(effect, "0.3.1-canary.0", newerCommit),
+        }),
+      ],
+    });
+    const duplicate = `Record tag @acme/fuse@canary-${commit} holds 2 GitHub releases, so no lookup can tell which is the record: release 2 is a record of @acme/fuse 0.4.0-canary.5, a draft with no uploaded assets; release 1 is a record of @acme/fuse 0.4.0-canary.4, a draft with no uploaded assets. Delete none of them. Decide which release is the record, keep it on @acme/fuse@canary-${commit}, and move every other release to a tag outside the record namespace (any tag other than v<version>, canary-<commit>, <package>@v<version> or <package>@canary-<commit>), such as retired/@acme/fuse@canary-${commit}; the store ignores non-record tags`;
+    const store = github.store(fuse);
+    await expect(run(store.reservedCanaryVersions())).rejects.toThrow(duplicate);
+    await expect(run(store.findRecord({ channel: "canary", commit }))).rejects.toThrow(duplicate);
+    await expect(run(store.findByTag(tag(`@acme/fuse@canary-${commit}`)))).rejects.toThrow(duplicate);
+    expect(await run(github.store(effect).reservedCanaryVersions())).toEqual(["0.3.1-canary.0"]);
+  });
+
+  it("fails closed on a legacy record tag holding several releases, except for a package owning none of them", async () => {
+    const legacyCanary = `canary-${commitSha("d")}`;
+    const github = fakeGitHub({
+      releases: [
+        release(4, legacyCanary, {
+          name: `${effect} 0.3.0-canary.1`,
+          body: unmarkedBody("0.3.0-canary.1", commitSha("d")),
+        }),
+        release(5, legacyCanary, {
+          name: `${effect} 0.3.0-canary.2`,
+          body: unmarkedBody("0.3.0-canary.2", commitSha("d")),
+          assets: [uploadedArchive(6, archive)],
+        }),
+        // A foreign release is not a record, so it does not make the tag this package's either.
+        release(7, legacyCanary, { body: "Human release notes." }),
+      ],
+    });
+    expect(await run(github.store(fuse).reservedCanaryVersions())).toEqual([]);
+    await expect(run(github.store(effect).reservedCanaryVersions())).rejects.toThrow(
+      `Record tag ${legacyCanary} holds 3 GitHub releases, so no lookup can tell which is the record: release 4 is a record of @acme/fuse-effect 0.3.0-canary.1, a draft with no uploaded assets; release 5 is a record of @acme/fuse-effect 0.3.0-canary.2, a draft holding an uploaded release.tgz; release 7 is a foreign GitHub release, a draft with no uploaded assets. Delete none of them. Download a copy of every uploaded asset, then decide which release is the record`
+    );
+  });
 
   it.each([
     [
@@ -609,61 +701,6 @@ describe("upload revalidation against a record changed while packing", () => {
     expect(record.assets).toEqual(assetsBefore);
     expect(mutations(github.requests).filter((request) => request.includes("assets"))).toEqual([]);
   });
-});
-
-describe("review round 1 store rules", () => {
-  it("keeps a marked scoped draft whose schema is not a finite number owned, and fails its package's reservations", async () => {
-    const body = `{"schema":1e400,"owner":"elmera-release","package":"${fuse}","channel":"canary","version":"0.2.0-canary.0","commit":"${commit}"}`;
-    const github = fakeGitHub({ releases: [release(1, `@acme/fuse@canary-${commit}`, { body })] });
-    await expect(run(github.store(fuse).reservedCanaryVersions())).rejects.toThrow(
-      `Release record @acme/fuse@canary-${commit} is damaged: release record is invalid`
-    );
-    expect(await run(github.store(effect).reservedCanaryVersions())).toEqual([]);
-  });
-
-  it("refuses to retry a stable record whose tested versions name its own package at another version", async () => {
-    const body = `{"schema":2,"owner":"elmera-release","package":"${fuse}","channel":"stable","version":"1.2.0","commit":"${commit}","tested":{"${fuse}":"1.1.0"}}`;
-    const github = fakeGitHub({
-      releases: [release(1, "@acme/fuse@v1.2.0", { body, assets: [uploadedArchive(2, archive)] })],
-      refs: { "@acme/fuse@v1.2.0": commit },
-    });
-    await expect(run(github.store(fuse).findByTag(tag("@acme/fuse@v1.2.0")))).rejects.toThrow(
-      "Release record @acme/fuse@v1.2.0 is damaged: Tested versions name @acme/fuse 1.1.0, but this release is @acme/fuse 1.2.0"
-    );
-  });
-
-  it.each([
-    [releaseIntent("0.2.0-canary.0"), { [fuse]: "0.2.0" }, "Only a stable record carries tested versions"],
-    [
-      stable,
-      { [fuse]: "0.1.9" },
-      "Tested versions name @acme/fuse 0.1.9, but this release is @acme/fuse 0.2.0",
-    ],
-  ])(
-    "refuses to create a record that breaks the tested rule before any request",
-    async (intent, tested, reason) => {
-      const github = fakeGitHub();
-      await expect(run(github.store(fuse).create(intent, tested))).rejects.toThrow(reason);
-      expect(github.requests).toEqual([]);
-      expect(github.releases).toEqual([]);
-    }
-  );
-
-  it("blocks every package's reservations on a legacy canary whose title disagrees with its body's version", async () => {
-    const github = fakeGitHub({
-      releases: [
-        release(1, `canary-${commit}`, {
-          name: `${fuse} 1.2.0-canary.1`,
-          body: `{"schema":1,"channel":"canary","version":"1.2.0-canary.0","commit":"main"}`,
-        }),
-      ],
-    });
-    for (const packageName of [fuse, effect]) {
-      await expect(run(github.store(packageName).reservedCanaryVersions())).rejects.toThrow(
-        `Release record canary-${commit} is damaged: Expected a full commit SHA; received main. Its title does not name its package either`
-      );
-    }
-  });
 
   it("rejects an upload to a draft moved between its legacy and scoped tags, and relists afterwards", async () => {
     const github = fakeGitHub({ releases: [legacyStable({ assets: [starterArchive(2)] })], refs });
@@ -728,9 +765,10 @@ describe("operator guidance never deletes history or an uploaded archive", () =>
       ],
       refs,
     });
-    expect(await failure(github.store(fuse).findByTag(tag("v0.2.0")))).toBe(
-      `@acme/fuse has two records for one release: v0.2.0 and @acme/fuse@v0.2.0. @acme/fuse@v0.2.0 is damaged: Release tag does not match its intent. v0.2.0 is a draft holding an uploaded release.tgz; @acme/fuse@v0.2.0 is a draft holding an uploaded release.tgz. Delete neither. 1. Download a copy of every release.tgz involved (from v0.2.0 and @acme/fuse@v0.2.0) and of any other uploaded asset. ${compareWithNpm} ${moveAside}`
-    );
+    const message = `@acme/fuse has two records for one release: v0.2.0 and @acme/fuse@v0.2.0. @acme/fuse@v0.2.0 is damaged: Release tag does not match its intent. v0.2.0 is a draft holding an uploaded release.tgz; @acme/fuse@v0.2.0 is a draft holding an uploaded release.tgz. Delete neither. 1. Download a copy of every release.tgz involved (from v0.2.0 and @acme/fuse@v0.2.0) and of any other uploaded asset. ${compareWithNpm} ${moveAside}`;
+    const store = github.store(fuse);
+    expect(await failure(store.findByTag(tag("v0.2.0")))).toBe(message);
+    expect(await failure(store.findRecord({ channel: "stable", version: stableVersion }))).toBe(message);
   });
 
   it("moves aside, not deletes, an unmarked scoped release that holds the only archive", async () => {
@@ -747,7 +785,7 @@ describe("operator guidance never deletes history or an uploaded archive", () =>
     );
   });
 
-  it("moves aside, not deletes, an unattributed legacy counterpart whose archive may be a sibling's", async () => {
+  it("asks to retitle, not delete, an unattributed legacy counterpart whose archive may be a sibling's", async () => {
     const github = fakeGitHub({
       releases: [
         legacyStable({ name: "Release 0.2.0", assets: [uploadedArchive(2, archive)] }),
@@ -756,9 +794,44 @@ describe("operator guidance never deletes history or an uploaded archive", () =>
       refs: bothRefs,
     });
     expect(await failure(github.store(fuse).findByTag(tag("@acme/fuse@v0.2.0")))).toBe(
-      `@acme/fuse has two records for one release: @acme/fuse@v0.2.0 and v0.2.0. v0.2.0 does not name its package in its title. @acme/fuse@v0.2.0 is a draft holding an uploaded release.tgz; v0.2.0 is a draft holding an uploaded release.tgz. Delete neither. 1. Download a copy of every release.tgz involved (from @acme/fuse@v0.2.0 and v0.2.0) and of any other uploaded asset. ${compareWithNpm} ${moveAside}`
+      `@acme/fuse has two records for one release: @acme/fuse@v0.2.0 and v0.2.0. v0.2.0 does not name its package in its title. @acme/fuse@v0.2.0 is a draft holding an uploaded release.tgz; v0.2.0 is a draft holding an uploaded release.tgz. v0.2.0 may be another package's record, so keep both. Read the package name from the package/package.json of its release.tgz and retitle v0.2.0 "<package> <version>", or download a copy of its uploaded assets, then ${retireAside("v0.2.0")}`
     );
   });
+
+  it.each([
+    [
+      "an unattributed legacy record holding an archive is retried beside this package's empty scoped draft",
+      [uploadedArchive(10, archive)],
+      [],
+      `canary-${commit}`,
+      `@acme/fuse has two records for one release: canary-${commit} and @acme/fuse@canary-${commit}. canary-${commit} does not name its package in its title. canary-${commit} is a draft holding an uploaded release.tgz; @acme/fuse@canary-${commit} is a draft with no uploaded assets. canary-${commit} may be another package's record, so keep both. Read the package name from the package/package.json of its release.tgz and retitle canary-${commit} "<package> <version>", or download a copy of its uploaded assets, then ${retireAside(`canary-${commit}`)}`,
+    ],
+    [
+      "this package's scoped record is retried beside an empty unattributed legacy draft",
+      [],
+      [uploadedArchive(10, archive)],
+      `@acme/fuse@canary-${commit}`,
+      `@acme/fuse has two records for one release: @acme/fuse@canary-${commit} and canary-${commit}. canary-${commit} does not name its package in its title. @acme/fuse@canary-${commit} is a draft holding an uploaded release.tgz; canary-${commit} is a draft with no uploaded assets. canary-${commit} may be another package's record, so keep both. Retitle canary-${commit} "<package> <version>" with the package it belongs to, or ${retireAside(`canary-${commit}`)}`,
+    ],
+  ])(
+    "asks to retitle, never delete, when %s",
+    async (_label, legacyAssets, scopedAssets, requested, message) => {
+      const github = fakeGitHub({
+        releases: [
+          release(1, `canary-${commit}`, {
+            name: "Release 0.3.1-canary.0",
+            body: unmarkedBody("0.3.1-canary.0"),
+            assets: legacyAssets,
+          }),
+          release(2, `@acme/fuse@canary-${commit}`, {
+            body: scopedBody(fuse, "0.4.0-canary.5"),
+            assets: scopedAssets,
+          }),
+        ],
+      });
+      expect(await failure(github.store(fuse).findByTag(tag(requested)))).toBe(message);
+    }
+  );
 
   it("asks to repair, not delete, a damaged record that holds an archive on the requested tag", async () => {
     const github = fakeGitHub({
@@ -773,6 +846,29 @@ describe("operator guidance never deletes history or an uploaded archive", () =>
       "Release record @acme/fuse@v0.2.0 is damaged: Release tag does not match its intent. It is a draft holding an uploaded release.tgz: download a copy of its uploaded assets, then repair its body or title. Do not delete it"
     );
   });
+
+  it.each([
+    [
+      "a readable record",
+      unmarkedBody("0.2.0"),
+      `Release record v0.2.0 does not name its package: its GitHub release title must be "<package> <version>". It is a draft with no uploaded assets, and it may be another package's record: retitle it "<package> <version>" with the package it belongs to, or ${retireAside("v0.2.0")}. Do not delete it`,
+    ],
+    [
+      "a damaged record",
+      "not json",
+      `Release record v0.2.0 is damaged: release intent is not valid JSON. Its title does not name its package either: it must be "<package> <version>". It is a draft with no uploaded assets, and it may be another package's record: repair its body and retitle it "<package> <version>" with the package it belongs to, or ${retireAside("v0.2.0")}. Do not delete it`,
+    ],
+  ])(
+    "never offers to delete an empty draft whose title names no package: %s",
+    async (_label, body, message) => {
+      const github = fakeGitHub({
+        releases: [legacyStable({ name: "Release 0.2.0", body, assets: [starterArchive(2)] })],
+      });
+      expect(
+        await failure(github.store(fuse).findRecord({ channel: "stable", version: stableVersion }))
+      ).toBe(message);
+    }
+  );
 
   it("may suggest deleting a damaged owned draft with no uploaded assets", async () => {
     const github = fakeGitHub({

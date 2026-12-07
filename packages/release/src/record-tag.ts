@@ -97,34 +97,19 @@ export function parseRecordTag(tag: string): ParsedRecordTag | undefined {
   return decodeRecordTag(tag);
 }
 
-function lookupText(lookup: RecordLookup): string {
+/** The legacy tag a record for `lookup` was stored under before records were scoped. */
+export function legacyTagText(lookup: RecordLookup): string {
   return lookup.channel === "stable" ? `${stablePrefix}${lookup.version}` : `${canaryPrefix}${lookup.commit}`;
+}
+
+/** The scoped tag of `packageName`'s record for `lookup`, without validating it as a git ref. */
+export function scopedTagText(packageName: string, lookup: RecordLookup): string {
+  return `${packageName}@${legacyTagText(lookup)}`;
 }
 
 /** The text of a parsed tag. Parsing is strict, so this reproduces the tag that was parsed. */
 export function recordTagText(tag: RecordTag): string {
-  return tag.generation === "scoped" ? `${tag.packageName}@${lookupText(tag)}` : lookupText(tag);
-}
-
-/** The legacy tag a record for `lookup` was stored under before records were scoped. */
-export function legacyRecordTag(lookup: RecordLookup): RecordTag {
-  return lookup.channel === "stable"
-    ? { generation: "legacy", channel: "stable", version: lookup.version }
-    : { generation: "legacy", channel: "canary", commit: lookup.commit };
-}
-
-/** The scoped tag of `packageName`'s record for `lookup`, without validating it as a git ref. */
-export function scopedRecordTag(packageName: string, lookup: RecordLookup): RecordTag {
-  return lookup.channel === "stable"
-    ? { generation: "scoped", packageName, channel: "stable", version: lookup.version }
-    : { generation: "scoped", packageName, channel: "canary", commit: lookup.commit };
-}
-
-/** The channel and version or commit a tag stands for, without its package. */
-export function recordLookup(tag: RecordTag): RecordLookup {
-  return tag.channel === "stable"
-    ? { channel: "stable", version: tag.version }
-    : { channel: "canary", commit: tag.commit };
+  return tag.generation === "scoped" ? scopedTagText(tag.packageName, tag) : legacyTagText(tag);
 }
 
 const forbiddenRefCharacters = /[ ~^:?*[\\]/;
@@ -167,7 +152,7 @@ export function formatRecordTag(key: RecordKey): string {
     key.channel === "stable"
       ? { channel: "stable", version: assertStableReleaseVersion(key.version) }
       : { channel: "canary", commit: assertCommit(key.commit) };
-  const tag = recordTagText(scopedRecordTag(key.packageName, lookup));
+  const tag = scopedTagText(key.packageName, lookup);
   const problem = refFormatProblem(`refs/tags/${tag}`);
   if (problem !== undefined) {
     throw new Error(`Record tag ${tag} cannot be a git tag: refs/tags/${tag} ${problem}`);

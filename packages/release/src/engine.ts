@@ -6,14 +6,8 @@ import { verifyReleaseArchive } from "./archive.ts";
 import { lift, ReleaseError } from "./errors.ts";
 import { packageManifestGitPath } from "./files.ts";
 import type { ReleasePackage } from "./files.ts";
-import {
-  assertChangelogNamesVersion,
-  assertChangesetsConsumed,
-  assertStableBump,
-  createStableReleaseGate,
-  readStableVersion,
-} from "./gate.ts";
-import type { StableReleaseGate } from "./gate.ts";
+import { assertReleasePrBumps, createStableReleaseGate, readStableVersion } from "./gate.ts";
+import type { ReleasePrBump, StableReleaseGate } from "./gate.ts";
 import { createCommitAncestry, createGitPort } from "./git.ts";
 import type { GitPort } from "./git.ts";
 import { createGitHubClient, releaseEnvironment } from "./github.ts";
@@ -31,7 +25,6 @@ import { createReleaseStore } from "./store.ts";
 import type { ReleaseStore, SavedRelease } from "./store.ts";
 import { parseTestedVersions, sameTestedVersions } from "./tested-versions.ts";
 import type { TestedVersions } from "./tested-versions.ts";
-import { compareStableVersions } from "./version.ts";
 import type { StableVersion } from "./version.ts";
 
 /**
@@ -262,9 +255,9 @@ function isPackageList(packages: ReleasePrPackages): packages is readonly Releas
 }
 
 /** A non-empty list of distinct packages that share one checkout root. */
-function releasePrPackages(packages: ReleasePrPackages): readonly ReleasePackage[] {
+function releasePrPackages(packages: ReleasePrPackages): readonly [ReleasePackage, ...ReleasePackage[]] {
   const list = isPackageList(packages) ? packages : [packages];
-  const [first] = list;
+  const [first, ...rest] = list;
   if (first === undefined) throw new Error("checkReleasePr needs at least one package");
   const names = new Set<string>();
   for (const pkg of list) {
@@ -276,59 +269,22 @@ function releasePrPackages(packages: ReleasePrPackages): readonly ReleasePackage
       );
     }
   }
-  return list;
-}
-
-/**
- * Checks several packages of one release PR: no version decreases, at least one package is bumped,
- * every changeset is consumed, and each bumped package's changelog names its new version. A
- * package the PR leaves alone passes.
- */
-function checkReleasePrPackages(
-  packages: readonly ReleasePackage[],
-  checkoutRoot: string,
-  baseBranch: string
-): Effect.Effect<void, ReleaseError> {
-  return Effect.gen(function* () {
-    const bumped: { pkg: ReleasePackage; version: StableVersion }[] = [];
-    for (const pkg of packages) {
-      const current = yield* readStableVersion(pkg.packageDirectory);
-      const previous = yield* liveGit(pkg, baseBranch).stableVersionAt(baseBranch);
-      const order = compareStableVersions(current, previous);
-      if (order < 0) {
-        return yield* new ReleaseError({
-          message: `Stable version of ${pkg.packageName} must not decrease (${previous} to ${current})`,
-        });
-      }
-      if (order > 0) bumped.push({ pkg, version: current });
-    }
-    if (bumped.length === 0) {
-      return yield* new ReleaseError({
-        message: `Release PR bumps none of ${packages.map((pkg) => pkg.packageName).join(", ")}`,
-      });
-    }
-    yield* assertChangesetsConsumed(checkoutRoot);
-    for (const { pkg, version } of bumped) {
-      yield* assertChangelogNamesVersion(pkg.packageDirectory, version);
-    }
-  });
+  return [first, ...rest];
 }
 
 function executeCheckReleasePr(packages: ReleasePrPackages): Effect.Effect<void, ReleaseError> {
   return Effect.gen(function* () {
-    const list = yield* lift(() => releasePrPackages(packages));
-    const [first, second] = list;
-    if (first === undefined)
-      return yield* new ReleaseError({ message: "checkReleasePr needs at least one package" });
+    const [first, ...rest] = yield* lift(() => releasePrPackages(packages));
     const baseBranch = yield* lift(() => changesetBaseBranch(first.checkoutRoot));
-    if (second === undefined) {
-      // One package keeps the single-package rule: it must be bumped.
-      const current = yield* readStableVersion(first.packageDirectory);
-      const previous = yield* liveGit(first, baseBranch).stableVersionAt(baseBranch);
-      yield* assertStableBump(previous, current, first.checkoutRoot, first.packageDirectory);
-      return;
-    }
-    yield* checkReleasePrPackages(list, first.checkoutRoot, baseBranch);
+    const bumpOf = (pkg: ReleasePackage): Effect.Effect<ReleasePrBump, ReleaseError> =>
+      Effect.gen(function* () {
+        const current = yield* readStableVersion(pkg.packageDirectory);
+        const previous = yield* liveGit(pkg, baseBranch).stableVersionAt(baseBranch);
+        return { packageName: pkg.packageName, packageDirectory: pkg.packageDirectory, previous, current };
+      });
+    const firstBump = yield* bumpOf(first);
+    const restBumps = yield* Effect.forEach(rest, bumpOf);
+    yield* assertReleasePrBumps(first.checkoutRoot, [firstBump, ...restBumps]);
   });
 }
 

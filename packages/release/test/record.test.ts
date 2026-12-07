@@ -123,6 +123,30 @@ describe("schema-2 record bodies", () => {
     const body = `{"schema":2,"owner":"elmera-release","package":"${fuse}","channel":"stable","version":"0.2.0","commit":"${commit}","tested":{"__proto__":"0.2.0"}}`;
     expect(() => parseRecordBody(body)).toThrow("Tested versions name an invalid package __proto__");
   });
+
+  it("writes tested keys in code-unit order, including keys that look like integers", () => {
+    expect(serializeRecord(fuse, stable, { "2": "1.0.0", "1a": "1.0.0", "10": "1.0.0" })).toBe(
+      `{"schema":2,"owner":"elmera-release","package":"@elmeragroup/fuse","channel":"stable","version":"0.2.0","commit":"${commit}","tested":{"10":"1.0.0","1a":"1.0.0","2":"1.0.0"}}`
+    );
+  });
+
+  it("refuses to write tested versions that break the record rule", () => {
+    expect(() => serializeRecord(fuse, canary, { [fuse]: "0.3.0" })).toThrow(
+      "Only a stable record carries tested versions"
+    );
+    expect(() => serializeRecord(fuse, stable, { [fuse]: "0.1.9" })).toThrow(
+      "Tested versions name @elmeragroup/fuse 0.1.9, but this release is @elmeragroup/fuse 0.2.0"
+    );
+  });
+
+  it("damages a stable record whose tested versions name its own package at another version", () => {
+    const body = `{"schema":2,"owner":"elmera-release","package":"${fuse}","channel":"stable","version":"1.2.0","commit":"${commit}","tested":{"${fuse}":"1.1.0"}}`;
+    expect(classifyReleaseRecord(`${fuse}@v1.2.0`, null, body, [releaseArchiveName])).toMatchObject({
+      kind: "damaged",
+      packageName: fuse,
+      reason: "Tested versions name @elmeragroup/fuse 1.1.0, but this release is @elmeragroup/fuse 1.2.0",
+    });
+  });
 });
 
 describe("schema and tag pairing", () => {
@@ -234,6 +258,26 @@ describe("legacy record attribution", () => {
       reason: "Release tag does not match its intent",
     });
   });
+
+  it("leaves a legacy record unattributed when its schema-2 body's version differs from its title", () => {
+    const body = `{"schema":2,"owner":"elmera-release","package":"${fuse}","channel":"canary","version":"1.2.0-canary.1","commit":"${commit}"}`;
+    expect(classifyReleaseRecord(`canary-${commit}`, `${fuse} 1.2.0-canary.2`, body, [])).toMatchObject({
+      kind: "damaged",
+      packageName: undefined,
+    });
+  });
+
+  it("reads the body's version before its other fields when attributing a legacy record", () => {
+    const body = `{"schema":1,"channel":"canary","version":"1.2.0-canary.0","commit":"main"}`;
+    expect(classifyReleaseRecord(`canary-${commit}`, `${fuse} 1.2.0-canary.1`, body, [])).toMatchObject({
+      kind: "damaged",
+      packageName: undefined,
+    });
+    expect(classifyReleaseRecord(`canary-${commit}`, `${fuse} 1.2.0-canary.0`, body, [])).toMatchObject({
+      kind: "damaged",
+      packageName: fuse,
+    });
+  });
 });
 
 describe("release record classification", () => {
@@ -274,9 +318,7 @@ describe("release record classification", () => {
       )
     ).toMatchObject({ kind: "foreign" });
   });
-});
 
-describe("review round 1 record rules", () => {
   it.each([
     [`${fuse}@canary-${commit}`, null],
     [`canary-${commit}`, `${fuse} 0.2.0-canary.0`],
@@ -288,49 +330,5 @@ describe("review round 1 record rules", () => {
         packageName: fuse,
       });
     }
-  });
-
-  it("damages a stable record whose tested versions name its own package at another version", () => {
-    const body = `{"schema":2,"owner":"elmera-release","package":"${fuse}","channel":"stable","version":"1.2.0","commit":"${commit}","tested":{"${fuse}":"1.1.0"}}`;
-    expect(classifyReleaseRecord(`${fuse}@v1.2.0`, null, body, [releaseArchiveName])).toMatchObject({
-      kind: "damaged",
-      packageName: fuse,
-      reason: "Tested versions name @elmeragroup/fuse 1.1.0, but this release is @elmeragroup/fuse 1.2.0",
-    });
-  });
-
-  it("refuses to write tested versions that break the record rule", () => {
-    expect(() => serializeRecord(fuse, canary, { [fuse]: "0.3.0" })).toThrow(
-      "Only a stable record carries tested versions"
-    );
-    expect(() => serializeRecord(fuse, stable, { [fuse]: "0.1.9" })).toThrow(
-      "Tested versions name @elmeragroup/fuse 0.1.9, but this release is @elmeragroup/fuse 0.2.0"
-    );
-  });
-
-  it("writes tested keys in code-unit order, including keys that look like integers", () => {
-    expect(serializeRecord(fuse, stable, { "2": "1.0.0", "1a": "1.0.0", "10": "1.0.0" })).toBe(
-      `{"schema":2,"owner":"elmera-release","package":"@elmeragroup/fuse","channel":"stable","version":"0.2.0","commit":"${commit}","tested":{"10":"1.0.0","1a":"1.0.0","2":"1.0.0"}}`
-    );
-  });
-
-  it("leaves a legacy record unattributed when its schema-2 body's version differs from its title", () => {
-    const body = `{"schema":2,"owner":"elmera-release","package":"${fuse}","channel":"canary","version":"1.2.0-canary.1","commit":"${commit}"}`;
-    expect(classifyReleaseRecord(`canary-${commit}`, `${fuse} 1.2.0-canary.2`, body, [])).toMatchObject({
-      kind: "damaged",
-      packageName: undefined,
-    });
-  });
-
-  it("reads the body's version before its other fields when attributing a legacy record", () => {
-    const body = `{"schema":1,"channel":"canary","version":"1.2.0-canary.0","commit":"main"}`;
-    expect(classifyReleaseRecord(`canary-${commit}`, `${fuse} 1.2.0-canary.1`, body, [])).toMatchObject({
-      kind: "damaged",
-      packageName: undefined,
-    });
-    expect(classifyReleaseRecord(`canary-${commit}`, `${fuse} 1.2.0-canary.0`, body, [])).toMatchObject({
-      kind: "damaged",
-      packageName: fuse,
-    });
   });
 });
