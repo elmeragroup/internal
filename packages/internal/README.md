@@ -113,18 +113,25 @@ when an operation that needs them runs. `resolveReleasePackage` may read `packag
 ```ts
 import {
   checkReleasePr,
+  parseRecordTag,
   releaseCheckedCommit,
   retryRelease,
   resolveReleasePackage,
   type PackAndVerify,
+  type TestedVersions,
 } from "@elmeragroup/internal/release";
 ```
 
 The operations return Effect:
 
 ```ts
-checkReleasePr(pkg: ReleasePackage): Effect<void, ReleaseError>
-releaseCheckedCommit(pkg: ReleasePackage, adapter: PackAndVerify, commit: string): Effect<void, ReleaseError>
+checkReleasePr(packages: ReleasePackage | readonly ReleasePackage[]): Effect<void, ReleaseError>
+releaseCheckedCommit(
+  pkg: ReleasePackage,
+  adapter: PackAndVerify,
+  commit: string,
+  options?: { tested?: TestedVersions }
+): Effect<void, ReleaseError>
 retryRelease(pkg: ReleasePackage, recordTag: string): Effect<void, ReleaseError>
 ```
 
@@ -132,6 +139,15 @@ retryRelease(pkg: ReleasePackage, recordTag: string): Effect<void, ReleaseError>
 adapter; Git, GitHub, and npm use production defaults inside the engine, reading `GH_TOKEN` and
 `GITHUB_REPOSITORY` when an operation runs. The transport seam used by tests stays internal to the
 private release package.
+
+Each call releases one package. A repository with several public packages calls
+`releaseCheckedCommit` once per package and passes all of them to one `checkReleasePr` call, which
+lets the release PR leave some packages unbumped. Records are tagged `<package>@v<version>` and
+`<package>@canary-<full commit SHA>`, and canary numbers are reserved per package. Records made
+before these tags keep `v<version>` and `canary-<full commit SHA>` and stay retryable.
+`parseRecordTag` reads either form, for tools such as release announcements. `tested` records, on a
+stable record only, the stable versions of sibling packages the caller's checks tested together,
+such as `{ "@elmeragroup/fuse": "1.2.0", "@elmeragroup/fuse-effect": "0.3.0" }`.
 
 ```ts
 type PackAndVerify = {

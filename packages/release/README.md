@@ -1,7 +1,8 @@
 # Release
 
 Private workspace for publication identity, configuration, versioning, policy, and Effect
-operations. It is not published; `@elmeragroup/internal` remains the only npm package. Consumers
+operations. Each call releases one package; a repository with several public packages releases
+them with one call each. It is not published; `@elmeragroup/internal` remains the only npm package. Consumers
 import the operations from `@elmeragroup/internal/release`. Requires Node >=24.13.0 <25.
 
 Callers pass checkout root, package directory, and package name. The module does not derive the
@@ -17,20 +18,43 @@ needs them runs, not at import time. `resolveReleasePackage` may read `package.j
 engine module does not call it at top level.
 
 ```ts
-checkReleasePr(pkg: ReleasePackage): Effect<void, ReleaseError>
-releaseCheckedCommit(pkg: ReleasePackage, adapter: PackAndVerify, commit: string): Effect<void, ReleaseError>
+checkReleasePr(packages: ReleasePackage | readonly ReleasePackage[]): Effect<void, ReleaseError>
+releaseCheckedCommit(
+  pkg: ReleasePackage,
+  adapter: PackAndVerify,
+  commit: string,
+  options?: { tested?: TestedVersions }
+): Effect<void, ReleaseError>
 retryRelease(pkg: ReleasePackage, recordTag: string): Effect<void, ReleaseError>
+parseRecordTag(tag: string): ParsedRecordTag | undefined
 ```
 
-- `checkReleasePr` asserts a stable version bump against the remote-tracking base
-  (`origin/<branch>` from `.changeset/config.json`) and the checked-out changelog and changesets.
-- `releaseCheckedCommit` publishes the checked main-branch commit. Pack-and-verify is an argument,
-  used only on this path. Git, GitHub, npm, and Changesets adapters are production defaults inside
-  the engine.
+- `checkReleasePr` checks a stable release PR against the remote-tracking base (`origin/<branch>`
+  from `.changeset/config.json`) and the checked-out changelogs and changesets. One package must be
+  bumped, as before. Several packages must share one checkout root and be distinct: none may
+  decrease, at least one must be bumped, every changeset must be consumed, and each bumped
+  package's `CHANGELOG.md` must name its version. A package the PR leaves alone passes. A package
+  whose manifest is absent on the base branch fails, as a single package does.
+- `releaseCheckedCommit` publishes one package from the checked main-branch commit. Pack-and-verify
+  is an argument, used only on this path. Git, GitHub, npm, and Changesets adapters are production
+  defaults inside the engine. A repository with several public packages calls it once per package,
+  in sequence under its publication lock; every call checks for a clean checkout, so the adapter
+  must leave tracked files clean for the next call.
+- `tested` names the stable manifest versions of workspace packages that the caller's checks tested
+  together at this commit, such as `{ "@elmeragroup/fuse": "1.2.0", "@elmeragroup/fuse-effect":
+  "0.3.0" }`. It is validated before anything else runs: non-empty, keys are lowercase npm package
+  names, values are stable versions. Only a stable record stores it, with sorted keys; a canary logs
+  that it is not written, since canary siblings pair by their shared source commit. A map that
+  names the releasing package at another version fails before the record is reserved. A resumed
+  record keeps the map it was created with; a different map is logged, never written, and a legacy
+  record never gains one. The engine does not interpret the map.
 - `retryRelease` finishes a prepared record from its recorded archive. It does not pack, and it
-  does not read the Changesets configuration or the base branch. A record tag with no prepared
-  release fails naming that tag; an incomplete prepared record fails telling you to rerun the
-  original Merge job.
+  does not read the Changesets configuration or the base branch. It accepts the package's own tag
+  or a legacy tag; any other string fails before a request, as does another package's scoped tag.
+  A record tag with no prepared release fails naming that tag; an incomplete prepared record fails
+  telling you to rerun the original Merge job.
+- `parseRecordTag` splits a record tag into its generation, package, channel, and version or
+  commit, and returns `undefined` for any other string.
 
 The engine reads `repository` and `token` from `GITHUB_REPOSITORY` and `GH_TOKEN` inside each
 operation. Tests inject an environment through the internal `createReleaseOperations`
@@ -122,20 +146,91 @@ rewrites the working tree, rewritten manifests.
 Retry restores the recorded archive bytes and verifies those exact bytes. If preparation never
 uploaded the archive, retry refuses and the original Merge job must be rerun.
 
-New GitHub record bodies include `"owner": "elmera-release"`. Ownership is recognized before intent
-validation. An owned record with an invalid payload, unsupported schema, or mismatched tag is
-damaged: only `find(<tag>)` for that record fails, with the tag in the message, while the rest of
-the catalog stays usable. Unmarked `schema: 1` intents remain readable without rewrite. Tags that
-are not record tags are ignored during discovery. A foreign occupant of a record tag fails without
-mutation.
-
-Recover a damaged record by repairing or deleting that GitHub release and its tag (`gh release view
-<tag>` identifies it). Until then its tag cannot be found, created, uploaded, or completed, and a
-damaged canary does not contribute to version reservations. Delete only that record, and only after
-confirming its archive is not the only copy of an already published release.
-
 The canary decision for a checked commit is one policy function: it either names the canary
 version to cut or names what supersedes the commit. A published stable whose commit is a descendant
 of a canary supersedes it even when the stable version is below the canary's base. A planned canary
 base older than a published or reserved canary version is skipped, keeping the earlier reservation.
 Same-version identity mismatches stay fatal.
+
+### Record tags and bodies
+
+Records are named and owned per package ([ADR 0009](../../docs/adr/0009-records-are-named-and-owned-per-package.md)).
+New records use the tags `<package>@v<version>` and `<package>@canary-<full commit SHA>`, such as
+`@elmeragroup/internal@v0.3.0`, and a schema-2 body:
+
+```json
+{
+  "schema": 2,
+  "owner": "elmera-release",
+  "package": "@elmeragroup/fuse",
+  "channel": "stable",
+  "version": "1.2.0",
+  "commit": "<full commit SHA>",
+  "tested": { "@elmeragroup/fuse": "1.2.0", "@elmeragroup/fuse-effect": "0.3.0" }
+}
+```
+
+The GitHub release title stays `<package> <version>`. A new tag must form a valid git ref, so a
+package name whose tag would break `git check-ref-format`, such as a scope ending in `.lock`, fails
+when its first record is created. A scoped tag requires an owner-marked schema-2 body that names
+the tag's package, channel, and version or commit; only the owner marker claims a scoped tag.
+
+Records made before per-package tags keep their legacy tags, `v<version>` and `canary-<commit>`,
+and their schema-1 bodies. They stay readable and are never rewritten; the engine never creates,
+moves, or probes a legacy tag again. A legacy record belongs to the package its title names,
+parsed strictly as `<package> <version>`, where the version fits the tag and the body. A legacy
+record whose title names no package is unattributed. Planning and reservations fail on it, naming
+the tag; fix its title to `<package> <version>`. When it holds an uploaded `release.tgz`, read the
+package name from the archive's `package/package.json`. The title's version must equal the version the body declares, under whatever
+schema, and that is checked before the body's other fields. A retry accepts an unattributed record
+only once its archive is uploaded, because the archive's packed package name decides.
+
+### Ownership, damage, and lookups
+
+New GitHub record bodies include `"owner": "elmera-release"`. Ownership is recognized before intent
+validation, and the owner marker is read on its own, so a marked body whose schema is unsupported
+or not a finite number stays owned and damaged. A stable record's tested versions follow one rule
+on read and before write: they name stable versions, appear only on stable records, and, when they
+name the record's own package, name the record's version. An owned record with an invalid payload, unsupported schema, mismatched tag or package,
+or a schema that does not fit its tag generation is damaged: lookups of that record fail, with the
+tag in the message, while the rest of the catalog stays usable. Another package's damaged record
+never affects this package. Unmarked `schema: 1` intents remain readable without rewrite under
+legacy tags. Tags that are not record tags are ignored during discovery. A foreign occupant of a
+record tag fails without mutation.
+
+Planning looks up a package's record for a stable version or canary commit under both its scoped
+and its legacy tag. Two records for one release fail closed, naming both tags, the state of each,
+and how to unblock the lookup (below). A foreign release or another package's record on the legacy tag does not block
+the scoped tag. A retry looks up its exact tag and fails the same way when the release also has a
+record of this package under the other tag. Canary reservations count only this package's records,
+scoped and legacy.
+
+Every fail-closed message names the GitHub release to fix (`gh release view <tag>` identifies it)
+and states whether it is a draft or published and whether it holds an uploaded `release.tgz` or
+other uploaded assets, read from the release itself whatever its owner marker, body, or title. A
+message suggests deleting a release only when it is an owned draft with no uploaded assets at all; a
+published release is history and an uploaded archive may be the only copy, so neither is ever
+deleted.
+
+- A release on the requested tag that cannot be used is repaired: download a copy of its uploaded
+  assets, then fix its body or title. For a legacy record whose title names no package, read the
+  package name from the archive's `package/package.json` and retitle the release
+  `<package> <version>`.
+- A release on the other record tag of the same release blocks the lookup, and repairing its body
+  or title would leave it there, still blocking. When it is published or holds any uploaded asset:
+  download a copy of every archive involved, decide which record to keep by comparing each
+  archive's sha512 integrity with npm's (`npm view <package>@<version> dist.integrity`), then move
+  the release you do not keep to a tag outside the record namespace, such as `retired/v1.2.0`: any
+  tag other than `v<version>`, `canary-<commit>`, `<package>@v<version>` or
+  `<package>@canary-<commit>`. The store ignores non-record tags, so that unblocks the retry. A
+  foreign draft with no uploaded assets is moved the same way; an owned draft with none may be
+  deleted.
+
+Until a damaged record is repaired or moved its tag cannot be found, created, uploaded, or
+completed, and this package's canary planning fails while one of its canary records is damaged,
+rather than risk reusing a number the record may hold.
+
+Engines before this change do not recognize scoped tags. A re-run of a job prepared by an older
+engine ignores scoped drafts and may reserve a number a scoped draft already holds; publication
+then fails the npm identity check. Finish or abandon queued preparations from older engines before
+adopting this one.

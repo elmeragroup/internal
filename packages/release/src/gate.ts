@@ -22,6 +22,33 @@ export function readStableVersion(packageDirectory: string): Effect.Effect<Stabl
   return lift(() => assertStableReleaseVersion(readManifestVersion(packageDirectory)));
 }
 
+function changesetsConsumed(root: string): void {
+  const pending = readdirSync(resolve(root, ".changeset")).filter(
+    (name) => name.endsWith(".md") && name !== "README.md"
+  );
+  if (pending.length !== 0)
+    throw new Error("Release PR did not consume all changesets; refresh it against main before merging");
+}
+
+function changelogNamesVersion(packageDirectory: string, version: StableVersion): void {
+  const changelog = readFileSync(resolve(packageDirectory, "CHANGELOG.md"), "utf8");
+  if (!changelog.split("\n").includes(`## ${version}`))
+    throw new Error("Stable version is missing from the changelog");
+}
+
+/** Fails while the checkout still holds a pending `.changeset/*.md` file. */
+export function assertChangesetsConsumed(root: string): Effect.Effect<void, ReleaseError> {
+  return lift(() => changesetsConsumed(root));
+}
+
+/** Fails unless the package's `CHANGELOG.md` has a `## <version>` heading. */
+export function assertChangelogNamesVersion(
+  packageDirectory: string,
+  version: StableVersion
+): Effect.Effect<void, ReleaseError> {
+  return lift(() => changelogNamesVersion(packageDirectory, version));
+}
+
 /** The release PR is complete only when its stable bump, changelog, and consumed changesets agree. */
 export function assertStableBump(
   previous: StableVersion,
@@ -31,14 +58,8 @@ export function assertStableBump(
 ): Effect.Effect<void, ReleaseError> {
   return lift(() => {
     if (compareStableVersions(current, previous) <= 0) throw new Error("Stable version must increase");
-    const pending = readdirSync(resolve(root, ".changeset")).filter(
-      (name) => name.endsWith(".md") && name !== "README.md"
-    );
-    if (pending.length !== 0)
-      throw new Error("Release PR did not consume all changesets; refresh it against main before merging");
-    const changelog = readFileSync(resolve(packageDirectory, "CHANGELOG.md"), "utf8");
-    if (!changelog.split("\n").includes(`## ${current}`))
-      throw new Error("Stable version is missing from the changelog");
+    changesetsConsumed(root);
+    changelogNamesVersion(packageDirectory, current);
   });
 }
 

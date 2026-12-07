@@ -22,8 +22,10 @@ import type { ReleaseEnvironment } from "../src/github.ts";
 import type { CommitSha, ReleaseIntent, VerifiedRelease } from "../src/intent.ts";
 import type { Registry } from "../src/npm.ts";
 import type { CommitAncestry } from "../src/policy.ts";
-import { canaryRecordTag, releaseTag } from "../src/record.ts";
+import { recordLookup } from "../src/record-tag.ts";
+import type { RecordLookup } from "../src/record-tag.ts";
 import type { ReleaseStore, SavedRelease } from "../src/store.ts";
+import type { TestedVersions } from "../src/tested-versions.ts";
 import { assertStableReleaseVersion } from "../src/version.ts";
 import { withMissingGitHubCredentials } from "./lib/environment.ts";
 import { commit, commitSha, newerCommit, releaseIntent } from "./lib/release-fixtures.ts";
@@ -47,6 +49,8 @@ const emptyRegistry = (): Registry => ({ versions: new Map(), tags: new Map() })
 
 type Outcome = {
   created: ReleaseIntent[];
+  createdTested: (TestedVersions | undefined)[];
+  storeCalls: number;
   verified: { intent: ReleaseIntent; bytes: Uint8Array }[];
   uploaded: Uint8Array[];
   completed: number[];
@@ -64,13 +68,48 @@ type HarnessOptions = {
   git?: Partial<GitPort>;
 };
 
+/** The logical key the harness store files a record under, whatever its tag. */
+function logicalKey(lookup: RecordLookup): string {
+  return lookup.channel === "stable" ? `stable:${lookup.version}` : `canary:${lookup.commit}`;
+}
+
+function intentKey(intent: ReleaseIntent): string {
+  return intent.channel === "stable" ? `stable:${intent.version}` : `canary:${intent.commit}`;
+}
+
+/** A record of `pkg` under its scoped tag, as the harness store holds it. */
+function savedRecord(id: number, intent: ReleaseIntent, asset: SavedRelease["asset"]): SavedRelease {
+  const tag =
+    intent.channel === "stable"
+      ? ({
+          generation: "scoped",
+          packageName: pkg.packageName,
+          channel: "stable",
+          version: intent.version,
+        } as const)
+      : ({
+          generation: "scoped",
+          packageName: pkg.packageName,
+          channel: "canary",
+          commit: intent.commit,
+        } as const);
+  return { id: releaseId(id), tag, packageName: pkg.packageName, intent, tested: undefined, asset };
+}
+
+/**
+ * The policy and sequencing harness: an in-memory store keyed by logical record, not by tag. Tag
+ * naming, attribution, and record bodies are the real store's, proven over a fake GitHub in
+ * `store.test.ts` and `multi-package.test.ts`.
+ */
 function harness(options: HarnessOptions = {}) {
   const registry = options.registry ?? emptyRegistry();
-  const byTag = new Map<string, SavedRelease>(
-    (options.seed ?? []).map((saved) => [releaseTag(saved.intent), saved])
+  const byKey = new Map<string, SavedRelease>(
+    (options.seed ?? []).map((saved) => [intentKey(saved.intent), saved])
   );
   const outcome: Outcome = {
     created: [],
+    createdTested: [],
+    storeCalls: 0,
     verified: [],
     uploaded: [],
     completed: [],
@@ -81,29 +120,32 @@ function harness(options: HarnessOptions = {}) {
   let verified: VerifiedRelease | undefined;
 
   const store: ReleaseStore = {
-    find: (tag) => Effect.succeed(byTag.get(tag)),
-    create: (intent) =>
+    findByTag: (tag) =>
       Effect.sync(() => {
-        const existing = byTag.get(releaseTag(intent));
+        outcome.storeCalls += 1;
+        return byKey.get(logicalKey(recordLookup(tag)));
+      }),
+    findRecord: (lookup) =>
+      Effect.sync(() => {
+        outcome.storeCalls += 1;
+        return byKey.get(logicalKey(lookup));
+      }),
+    create: (intent, tested) =>
+      Effect.sync(() => {
+        outcome.storeCalls += 1;
+        const existing = byKey.get(intentKey(intent));
         if (existing !== undefined) return existing;
         outcome.created.push(intent);
-        const saved: SavedRelease = {
-          id: releaseId(byTag.size + 1),
-          intent,
-          asset: { state: "missing" },
-        };
-        byTag.set(releaseTag(intent), saved);
+        outcome.createdTested.push(tested);
+        const saved = { ...savedRecord(byKey.size + 1, intent, { state: "missing" }), tested };
+        byKey.set(intentKey(intent), saved);
         return saved;
       }),
     upload: (release, bytes) =>
       Effect.sync(() => {
         outcome.uploaded.push(bytes);
-        const saved: SavedRelease = {
-          id: release.id,
-          intent: release.intent,
-          asset: { state: "uploaded", id: releaseAssetId(9) },
-        };
-        byTag.set(releaseTag(saved.intent), saved);
+        const saved: SavedRelease = { ...release, asset: { state: "uploaded", id: releaseAssetId(9) } };
+        byKey.set(intentKey(saved.intent), saved);
         return saved;
       }),
     download: (release) =>
@@ -120,11 +162,12 @@ function harness(options: HarnessOptions = {}) {
         outcome.completed.push(release.id);
       }),
     reservedCanaryVersions: () =>
-      Effect.succeed(
-        [...byTag.values()].flatMap((saved) =>
+      Effect.sync(() => {
+        outcome.storeCalls += 1;
+        return [...byKey.values()].flatMap((saved) =>
           saved.intent.channel === "canary" ? [saved.intent.version] : []
-        )
-      ),
+        );
+      }),
   };
 
   const npm = {
@@ -173,8 +216,17 @@ function harness(options: HarnessOptions = {}) {
   return { deps, adapter, outcome, store, registry };
 }
 
-function runMain(target: CommitSha, deps: CheckedCommitDeps, adapter: PackAndVerify): Promise<void> {
-  return Effect.runPromise(executeCheckedCommit(pkg, adapter, target, deps).pipe(Effect.scoped));
+function runMain(
+  target: CommitSha,
+  deps: CheckedCommitDeps,
+  adapter: PackAndVerify,
+  tested?: TestedVersions
+): Promise<void> {
+  return Effect.runPromise(
+    executeCheckedCommit(pkg, adapter, target, deps, tested === undefined ? {} : { tested }).pipe(
+      Effect.scoped
+    )
+  );
 }
 
 function runRetry(tag: string, deps: ReleaseDeps): Promise<void> {
@@ -220,7 +272,7 @@ describe("main release plan execution", () => {
     const canary = releaseIntent("0.2.0-canary.11");
     const { deps, adapter, outcome } = harness({
       line: stableLine,
-      seed: [{ id: releaseId(4), intent: canary, asset: { state: "uploaded", id: releaseAssetId(2) } }],
+      seed: [savedRecord(4, canary, { state: "uploaded", id: releaseAssetId(2) })],
     });
     await runMain(commit, deps, adapter);
     expect(outcome.created).toEqual([{ channel: "stable", version: "0.2.0", commit }]);
@@ -231,7 +283,7 @@ describe("main release plan execution", () => {
   it("resumes a saved canary record from its downloaded archive", async () => {
     const intent = releaseIntent("0.2.0-canary.11");
     const { deps, adapter, outcome } = harness({
-      seed: [{ id: releaseId(4), intent, asset: { state: "uploaded", id: releaseAssetId(2) } }],
+      seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) })],
     });
     await runMain(commit, deps, adapter);
     expect(outcome.created).toEqual([]);
@@ -281,11 +333,7 @@ describe("main release plan execution", () => {
   });
 
   it("numbers after reserved canary versions", async () => {
-    const reserved: SavedRelease = {
-      id: releaseId(8),
-      intent: releaseIntent("0.2.0-canary.13", commitSha("d")),
-      asset: { state: "missing" },
-    };
+    const reserved = savedRecord(8, releaseIntent("0.2.0-canary.13", commitSha("d")), { state: "missing" });
     const { deps, adapter, outcome } = harness({
       seed: [reserved],
       registry: {
@@ -314,13 +362,49 @@ describe("main release plan execution", () => {
   });
 });
 
+describe("tested versions on a checked commit", () => {
+  it.each([
+    [{}, "Tested versions must name at least one package"],
+    [{ Fuse: "0.2.0" }, "Tested versions name an invalid package Fuse"],
+    [{ "@acme/app": "0.2.0-canary.1" }, "Tested version of @acme/app must be a stable x.y.z version"],
+  ])("rejects %j before the checkout is checked or the store is read", async (tested, reason) => {
+    const { deps, adapter, outcome } = harness({ git: { head: () => Effect.succeed(newerCommit) } });
+    await expect(runMain(commit, deps, adapter, tested)).rejects.toThrow(reason);
+    expect(outcome.storeCalls).toBe(0);
+  });
+
+  it("rejects a map that names the releasing package at another version before reserving", async () => {
+    const { deps, adapter, outcome } = harness({ line: stableLine });
+    await expect(runMain(commit, deps, adapter, { "@acme/app": "0.1.9" })).rejects.toThrow(
+      "Tested versions name @acme/app 0.1.9, but this release is @acme/app 0.2.0"
+    );
+    expect(outcome.created).toEqual([]);
+  });
+
+  it("hands a stable record its map", async () => {
+    const { deps, adapter, outcome } = harness({ line: stableLine });
+    await runMain(commit, deps, adapter, { "@acme/app-effect": "0.3.0", "@acme/app": "0.2.0" });
+    expect(outcome.createdTested).toEqual([{ "@acme/app": "0.2.0", "@acme/app-effect": "0.3.0" }]);
+  });
+
+  it("writes no map on a canary record and says so once", async () => {
+    const { deps, adapter, outcome } = harness();
+    await runMain(commit, deps, adapter, { "@acme/app": "0.1.9" });
+    expect(outcome.created).toEqual([releaseIntent("0.2.0-canary.0")]);
+    expect(outcome.createdTested).toEqual([undefined]);
+    expect(outcome.logs.filter((message) => message.startsWith("Tested versions"))).toEqual([
+      `Tested versions are recorded only on stable records; canary 0.2.0-canary.0 pairs with its siblings by source commit ${commit}`,
+    ]);
+  });
+});
+
 describe("retry and finish", () => {
   it("refuses retry of an incomplete record", async () => {
     const intent = releaseIntent("0.2.0");
     const { deps, outcome } = harness({
-      seed: [{ id: releaseId(1), intent, asset: { state: "missing" } }],
+      seed: [savedRecord(1, intent, { state: "missing" })],
     });
-    await expect(runRetry("v0.2.0", deps)).rejects.toThrow("original Merge job");
+    await expect(runRetry("@acme/app@v0.2.0", deps)).rejects.toThrow("original Merge job");
     expect(outcome.verified).toEqual([]);
     expect(outcome.published).toEqual([]);
     expect(outcome.completed).toEqual([]);
@@ -329,9 +413,9 @@ describe("retry and finish", () => {
   it("finishes a prepared record from its downloaded archive", async () => {
     const intent = releaseIntent("0.2.0-canary.11");
     const { deps, outcome } = harness({
-      seed: [{ id: releaseId(4), intent, asset: { state: "uploaded", id: releaseAssetId(2) } }],
+      seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) })],
     });
-    await runRetry(canaryRecordTag(commit), deps);
+    await runRetry(`@acme/app@canary-${commit}`, deps);
     expect(outcome.verified).toEqual([{ intent, bytes: storedArchive }]);
     expect(outcome.uploaded).toEqual([]);
     expect(outcome.published).toEqual(["0.2.0-canary.11"]);
@@ -341,19 +425,30 @@ describe("retry and finish", () => {
   it("does not complete a superseded canary", async () => {
     const intent = releaseIntent("0.2.0-canary.11");
     const { deps, outcome } = harness({
-      seed: [{ id: releaseId(4), intent, asset: { state: "uploaded", id: releaseAssetId(2) } }],
+      seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) })],
       registry: {
         versions: new Map([["0.2.0-canary.12", { commit: newerCommit, integrity: "newer" }]]),
         tags: new Map(),
       },
     });
-    await runRetry(canaryRecordTag(commit), deps);
+    await runRetry(`@acme/app@canary-${commit}`, deps);
     expect(outcome.published).toEqual([]);
     expect(outcome.completed).toEqual([]);
     expect(outcome.logs).toContain(
       "Skipping superseded canary 0.2.0-canary.11; its draft record remains reserved"
     );
   });
+
+  it.each(["release-0.2.0", "@acme/app@0.2.0", "a@b@v0.2.0", "v0.2.0-canary.0"])(
+    "refuses %s, which is not a record tag, before reading the store",
+    async (tag) => {
+      const { deps, outcome } = harness();
+      await expect(runRetry(tag, deps)).rejects.toThrow(
+        `Expected a release record tag (<package>@v<version>, <package>@canary-<commit>, v<version> or canary-<commit>); received ${tag}`
+      );
+      expect(outcome.storeCalls).toBe(0);
+    }
+  );
 
   it("refuses a record tag that has no prepared release and names the tag", async () => {
     const { deps, outcome } = harness();

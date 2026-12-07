@@ -151,7 +151,7 @@ describe("engine requests", () => {
   it("upload the archive after a pack phase that outlasts the idle limit", async () => {
     const { client } = await startEngine();
     const store = createReleaseStore(client, "@acme/ui");
-    const created = await Effect.runPromise(store.create(releaseIntent("0.2.0")));
+    const created = await Effect.runPromise(store.create(releaseIntent("0.2.0"), undefined));
 
     blockEventLoop(blockingPhaseMs);
 

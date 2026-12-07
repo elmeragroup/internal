@@ -47,11 +47,32 @@ assert.ok(release.readManifestVersion);
 assert.ok(release.assertReleaseVersion);
 assert.ok(release.assertCanaryReleaseVersion);
 assert.ok(release.ReleaseError);
+assert.ok(release.parseRecordTag);
 assert.deepEqual(listConsumerFiles(consumerRoot), beforeImport);
 if (previousToken === undefined) delete process.env.GH_TOKEN;
 else process.env.GH_TOKEN = previousToken;
 if (previousRepo === undefined) delete process.env.GITHUB_REPOSITORY;
 else process.env.GITHUB_REPOSITORY = previousRepo;
+
+const sha = "a".repeat(40);
+assert.deepEqual(release.parseRecordTag("@acme/app-effect@v0.3.0"), {
+  generation: "scoped",
+  packageName: "@acme/app-effect",
+  channel: "stable",
+  version: "0.3.0",
+});
+assert.deepEqual(release.parseRecordTag(`@acme/app@canary-${sha}`), {
+  generation: "scoped",
+  packageName: "@acme/app",
+  channel: "canary",
+  commit: sha,
+});
+assert.deepEqual(release.parseRecordTag(`canary-${sha}`), {
+  generation: "legacy",
+  channel: "canary",
+  commit: sha,
+});
+assert.equal(release.parseRecordTag("a@b@v1.0.0"), undefined);
 
 const internalRequire = createRequire(import.meta.resolve("@elmeragroup/internal"));
 // SAFETY: resolve Effect from the installed umbrella to run bundled operations.
@@ -97,12 +118,18 @@ async function withTempDir(prefix, run) {
 await withTempDir("elmera-packed-check-pr-", async (root) => {
   mkdirSync(path.join(root, ".empty-git-hooks"));
   mkdirSync(path.join(root, "packages/app"), { recursive: true });
+  mkdirSync(path.join(root, "packages/app-effect"), { recursive: true });
   mkdirSync(path.join(root, ".changeset"), { recursive: true });
   writeFileSync(
     path.join(root, "packages/app/package.json"),
     `${JSON.stringify({ name: "@acme/app", version: "0.1.9" }, null, 2)}\n`
   );
   writeFileSync(path.join(root, "packages/app/CHANGELOG.md"), "# changelog\n\n## 0.1.9\n");
+  writeFileSync(
+    path.join(root, "packages/app-effect/package.json"),
+    `${JSON.stringify({ name: "@acme/app-effect", version: "0.3.0" }, null, 2)}\n`
+  );
+  writeFileSync(path.join(root, "packages/app-effect/CHANGELOG.md"), "# changelog\n\n## 0.3.0\n");
   writeFileSync(
     path.join(root, ".changeset/config.json"),
     `${JSON.stringify({ baseBranch: "origin/main" })}\n`
@@ -119,6 +146,14 @@ await withTempDir("elmera-packed-check-pr-", async (root) => {
   writeFileSync(path.join(root, "packages/app/CHANGELOG.md"), "# changelog\n\n## 0.2.0\n");
   const pkg = release.resolveReleasePackage(root, path.join(root, "packages/app"), "@acme/app");
   await Effect.runPromise(release.checkReleasePr(pkg));
+  // One release PR bumps @acme/app and leaves @acme/app-effect alone: the package list passes.
+  const effectPkg = release.resolveReleasePackage(
+    root,
+    path.join(root, "packages/app-effect"),
+    "@acme/app-effect"
+  );
+  await Effect.runPromise(release.checkReleasePr([pkg, effectPkg]));
+  await assert.rejects(Effect.runPromise(release.checkReleasePr(effectPkg)), /Stable version must increase/);
 });
 
 console.log("Packed UI-shaped release consumption passed.");

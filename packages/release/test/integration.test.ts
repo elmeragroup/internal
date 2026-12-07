@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -13,10 +13,11 @@ import { executeCheckedCommit } from "../src/engine.ts";
 import { createStableReleaseGate } from "../src/gate.ts";
 import { createCommitAncestry, createGitPort } from "../src/git.ts";
 import { createGitHubClient } from "../src/github.ts";
-import type { ReleaseIntent, VerifiedRelease } from "../src/intent.ts";
+import type { VerifiedRelease } from "../src/intent.ts";
 import { readRegistry } from "../src/npm.ts";
 import { plannedCanaryBase } from "../src/plan.ts";
 import { createReleaseStore } from "../src/store.ts";
+import { packFixtureArchive } from "./lib/pack-fixture.ts";
 
 const packageName = "@acme/ui";
 const repository = "acme/ui";
@@ -66,26 +67,6 @@ function git(cwd: string, args: readonly string[]): string {
     ],
     { cwd, encoding: "utf8", env: { ...process.env, HUSKY: "0" }, stdio: "pipe" }
   ).trim();
-}
-
-function packArchive(intent: ReleaseIntent): Uint8Array {
-  const directory = mkdtempSync(join(tmpdir(), "acme-ui-pack-"));
-  try {
-    mkdirSync(join(directory, "package"));
-    writeFileSync(
-      join(directory, "package/package.json"),
-      JSON.stringify({
-        name: packageName,
-        version: intent.version,
-        elmeraRelease: { commit: intent.commit, channel: intent.channel },
-      })
-    );
-    const archive = join(directory, "package.tgz");
-    execFileSync("tar", ["-czf", archive, "-C", directory, "package"]);
-    return new Uint8Array(readFileSync(archive));
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
 }
 
 describe("recorded canary publication", () => {
@@ -173,15 +154,17 @@ writeFileSync(file, JSON.stringify({ releases: [] }));
         }
         if (method === "POST" && href === `${githubApi}/git/refs`) {
           const requested = Schema.decodeUnknownSync(TagRequest)(JSON.parse(jsonBodyText(init.body)));
-          expect(requested.ref).toMatch(/^refs\/tags\/canary-/);
+          expect(requested.ref).toBe(`refs/tags/@acme/ui@canary-${commit}`);
           expect(requested.sha).toMatch(/^[a-f0-9]{40}$/);
           createdTag = { ref: requested.ref, sha: requested.sha };
           return jsonResponse({ object: { type: "commit", sha: requested.sha } });
         }
         if (method === "POST" && href === `${githubApi}/releases`) {
           const requested = Schema.decodeUnknownSync(ReleaseRequest)(JSON.parse(jsonBodyText(init.body)));
-          expect(requested.tag_name).toMatch(/^canary-/);
-          expect(requested.body).toContain("elmera-release");
+          expect(requested.tag_name).toBe(`@acme/ui@canary-${commit}`);
+          expect(requested.body).toBe(
+            `{"schema":2,"owner":"elmera-release","package":"@acme/ui","channel":"canary","version":"0.1.1-canary.0","commit":"${commit}"}`
+          );
           draft = { tag_name: requested.tag_name, id: 1, draft: true, body: requested.body, assets: [] };
           return jsonResponse(draft);
         }
@@ -251,7 +234,7 @@ writeFileSync(file, JSON.stringify({ releases: [] }));
       };
       const adapter: PackAndVerify = {
         pack: (intent) => {
-          packedBytes = packArchive(intent);
+          packedBytes = packFixtureArchive(packageName, intent);
           return packedBytes;
         },
       };

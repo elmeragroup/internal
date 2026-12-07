@@ -30,10 +30,14 @@ export const GitHubReleaseAsset = Schema.Struct({
 /** Decoded shape of {@link GitHubReleaseAsset}. */
 export type GitHubReleaseAsset = typeof GitHubReleaseAsset.Type;
 
-/** One GitHub release, as the API returns it; `body` carries the serialized intent. */
+/**
+ * One GitHub release, as the API returns it; `body` carries the serialized intent, and `name` (the
+ * release title, `<package> <version>`) attributes a legacy record to its package.
+ */
 export const GitHubRelease = Schema.Struct({
   id: Schema.Number,
   tag_name: Schema.String,
+  name: Schema.optionalKey(Schema.NullOr(Schema.String)),
   body: Schema.optionalKey(Schema.NullOr(Schema.String)),
   draft: Schema.optionalKey(Schema.Boolean),
   assets: Schema.Array(GitHubReleaseAsset),
