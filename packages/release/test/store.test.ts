@@ -600,6 +600,29 @@ describe("records of several packages in one repository", () => {
     expect(await run(github.store(effect).reservedCanaryVersions())).toEqual(["0.3.1-canary.0"]);
   });
 
+  it("reads one release listed on two pages as one release", async () => {
+    // GitHub lists releases newest first, so a release created between two page requests pushes
+    // the last release of page 1 onto page 2: the listing serves release 101 twice.
+    const notes = Array.from({ length: 99 }, (_, index) =>
+      release(200 - index, `notes-${String(200 - index)}`, { body: "Human release notes." })
+    );
+    const shifted = release(101, `@acme/fuse@canary-${commit}`, { body: scopedBody(fuse, "0.4.0-canary.5") });
+    const github = fakeGitHub({
+      releases: [
+        ...notes,
+        shifted,
+        shifted,
+        release(100, `@acme/fuse@canary-${newerCommit}`, {
+          body: scopedBody(fuse, "0.4.0-canary.4", newerCommit),
+        }),
+      ],
+    });
+    expect(await run(github.store(fuse).reservedCanaryVersions())).toEqual([
+      "0.4.0-canary.5",
+      "0.4.0-canary.4",
+    ]);
+  });
+
   it("fails closed on a legacy record tag holding several releases, except for a package owning none of them", async () => {
     const legacyCanary = `canary-${commitSha("d")}`;
     const github = fakeGitHub({

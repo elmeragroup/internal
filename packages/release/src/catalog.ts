@@ -155,11 +155,17 @@ function classifyCatalogEntry(value: GitHubRelease): SingleEntry | undefined {
 
 /**
  * The catalog of `releases`. A second release on a tag already listed does not replace the first:
- * the tag becomes `duplicated`, so every lookup that reads it fails closed.
+ * the tag becomes `duplicated`, so every lookup that reads it fails closed. A release id listed
+ * again is the same release, not a second one: the paged listing repeats a release when another
+ * is created between two page requests, so the repeat is skipped.
  */
 export function buildCatalog(releases: readonly GitHubRelease[]): ReleaseCatalog {
   const catalog: ReleaseCatalog = new Map();
+  const listedIds = new Set<ReleaseId>();
   for (const value of releases) {
+    const id = releaseId(value.id);
+    if (listedIds.has(id)) continue;
+    listedIds.add(id);
     const entry = classifyCatalogEntry(value);
     if (entry === undefined) continue;
     const listed = catalog.get(value.tag_name);
