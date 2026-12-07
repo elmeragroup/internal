@@ -115,7 +115,8 @@ publishes stable instead. Pull requests and manually dispatched PR checks never 
 The canary base is the next version planned by Changesets, or the next patch when there are no
 pending changesets. Changesets resolves that plan against the `origin/main` base branch, so the
 publisher checks out full history rather than a shallow copy. The publisher reads all npm versions
-and reserved GitHub release records, then increments the largest matching `canary.N` suffix. A new
+and this package's reserved GitHub release records, then increments the largest matching
+`canary.N` suffix. A new
 base starts at zero. For example, `0.1.2-canary.9` becomes `0.1.2-canary.10`; a new minor target
 starts at `0.2.0-canary.0`. A planned base that regresses behind an existing canary version is
 skipped and keeps that reservation, so a removed or downgraded changeset cannot block main.
@@ -151,11 +152,19 @@ a package name.
 ### Recorded archives and retries
 
 Before npm publication, the workflow creates a draft GitHub release tied to the source commit and
-uploads `release.tgz`, the verified package archive. Stable records use `v<version>` tags. Canary records use
-`canary-<full-commit-SHA>` tags. Automation never moves these tags or replaces an uploaded archive.
-Do not edit healthy release-record bodies or delete their assets; they are used for retries and version
-reservations. A damaged record fails only lookup of its own tag; repair or delete that release and tag
-to recover, as described in the release package README.
+uploads `release.tgz`, the verified package archive. Stable records use
+`@elmeragroup/internal@v<version>` tags. Canary records use
+`@elmeragroup/internal@canary-<full-commit-SHA>` tags. Records made before these per-package tags
+keep their `v<version>` and `canary-<full-commit-SHA>` tags and stay usable for retries and
+reservations. Automation never moves these tags or replaces an uploaded archive.
+Do not edit healthy release-record bodies or titles, or delete their assets; they are used for retries
+and version reservations, and a legacy record belongs to the package its title names. A damaged
+record fails lookups of its own tag, and a damaged canary record also stops that package's canary
+planning until it is repaired. The failure names the release to fix. Never delete a published
+release or one that holds uploaded assets: download its archive, then repair its body or title, or,
+when it blocks the other record tag of the same release, move it to a tag outside the record
+namespace such as `retired/v1.2.0`. Only an owned draft with no uploaded assets may be deleted. The
+release package README describes each repair.
 
 The publisher re-verifies the recorded archive's packed manifest and integrity against the record's
 intent, then uploads to npm under `pending`. It verifies the registry's archive integrity and source

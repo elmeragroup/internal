@@ -1,0 +1,7 @@
+---
+"@elmeragroup/internal": minor
+---
+
+`@elmeragroup/internal/release` names and owns release records per package, so one repository can release several public packages from the same commits. New records use the tags `<package>@v<version>` and `<package>@canary-<full commit SHA>` and a schema-2 body that names the package; canary numbers are reserved per package, so one package's canaries never take or block another's. Records made before this change keep their `v<version>` and `canary-<commit>` tags and schema-1 bodies: they are never rewritten, belong to the package their GitHub release title (`<package> <version>`) names, and `retryRelease` still finishes them. A legacy record whose title names no package, a damaged canary record of the releasing package, or two records for one release now stop planning with a message naming the tag and the repair, instead of being skipped. `retryRelease` refuses another package's record tag.
+
+`releaseCheckedCommit` takes an optional `{ tested }` map of the stable versions the caller's checks tested together, stored on stable records. `checkReleasePr` accepts one package or a list from one checkout: with a list, a package the release PR leaves alone passes, while no version may decrease and at least one must be bumped. A single package keeps today's check. The entry exports `parseRecordTag` and the types `ParsedRecordTag` and `TestedVersions`.

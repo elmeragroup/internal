@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       record_tag:
-        description: "Prepared release to retry: v0.1.2 or canary-<full commit SHA>"
+        description: "Prepared release to retry: @elmeragroup/internal@v0.1.2 or @elmeragroup/internal@canary-<full commit SHA>; records made before per-package tags use v0.1.2 or canary-<full commit SHA>"
         required: true
         type: string
 

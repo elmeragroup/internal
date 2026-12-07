@@ -1,48 +1,77 @@
 import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import {
+  buildCatalog,
+  findExactRecord,
+  findLogicalRecord,
+  otherPackageRecord,
+  recordFromResponse,
+  rememberRecord,
+  reservedCanaryVersions as reservedVersions,
+  sameRecord,
+  withUploadedArchive,
+} from "./catalog.ts";
+import type { RecordEntry, ReleaseCatalog } from "./catalog.ts";
 import { liftPromise } from "./errors.ts";
 import type { ReleaseError } from "./errors.ts";
-import { GitHubRelease, GitHubReleaseAsset, GitHubTagRef, releaseId } from "./github.ts";
+import { GitHubRelease, GitHubReleaseAsset, GitHubTagRef } from "./github.ts";
 import type { GitHubClient, ReleaseId } from "./github.ts";
 import type { ReleaseIntent } from "./intent.ts";
-import {
-  classifyReleaseAsset,
-  classifyReleaseRecord,
-  releaseArchiveName,
-  releaseTag,
-  serializeIntent,
-} from "./record.ts";
+import { formatRecordTag, recordTagText } from "./record-tag.ts";
+import type { RecordLookup, RecordTag } from "./record-tag.ts";
+import { classifyReleaseAsset, releaseArchiveName, serializeRecord } from "./record.ts";
 import type { ReleaseAsset } from "./record.ts";
+import { sameTestedVersions } from "./tested-versions.ts";
+import type { TestedVersions } from "./tested-versions.ts";
 import type { CanaryVersion } from "./version.ts";
 
-/** A durable GitHub release record: its release identity, parsed intent, and archive asset state. */
+/**
+ * A durable GitHub release record: its release identity, the tag it actually lives under, the
+ * package it is attributed to (`undefined` for a legacy record whose title does not name one), its
+ * parsed intent, the tested versions a stable schema-2 record carries, and its archive asset state.
+ */
 export type SavedRelease = {
-  id: ReleaseId;
-  intent: ReleaseIntent;
-  asset: ReleaseAsset;
+  readonly id: ReleaseId;
+  readonly tag: RecordTag;
+  readonly packageName: string | undefined;
+  readonly intent: ReleaseIntent;
+  readonly tested: TestedVersions | undefined;
+  readonly asset: ReleaseAsset;
 };
 
 /**
- * Record-store port. `find` throws for a damaged or foreign occupant of the requested tag and
- * returns `undefined` for a tag with no record; `create` is idempotent for a matching record;
- * `upload` repairs an interrupted preparation but never replaces a recorded archive; `download`
- * refuses an incomplete record; `complete` publishes the draft release.
+ * Record-store port for one package.
+ *
+ * - `findByTag` is the exact lookup a retry makes. It fails for another package's tag before any
+ *   request, for a foreign, damaged, or other package's occupant, for an unattributed legacy record
+ *   without an uploaded archive, and when the same release also has a record under its other tag
+ *   generation. It returns `undefined` for a tag with no record.
+ * - `findRecord` is the logical lookup planning and `create` make: this package's record for a
+ *   stable version or canary commit under either its scoped or its legacy tag. It fails closed on
+ *   damage, foreign occupants of the scoped tag, unattributed legacy records, and duplicates.
+ * - Both lookups read the release's two record tags alike: when one holds this package's record
+ *   and the other blocks it, they fail with the guidance for two records of one release. A record
+ *   tag holding several GitHub releases fails every lookup that reads it.
+ * - `create` resumes an existing record after the same-intent check, otherwise writes the scoped tag
+ *   and a schema-2 draft. It never probes, moves, or creates a legacy tag.
+ * - `upload` repairs an interrupted preparation after re-reading the whole record, but never
+ *   replaces a recorded archive; `download` refuses an incomplete record; `complete` publishes the
+ *   draft release.
+ * - `reservedCanaryVersions` lists this package's canary reservations of both tag generations.
  */
 export type ReleaseStore = {
-  find: (tag: string) => Effect.Effect<SavedRelease | undefined, ReleaseError>;
-  create: (intent: ReleaseIntent) => Effect.Effect<SavedRelease, ReleaseError>;
+  findByTag: (tag: RecordTag) => Effect.Effect<SavedRelease | undefined, ReleaseError>;
+  findRecord: (lookup: RecordLookup) => Effect.Effect<SavedRelease | undefined, ReleaseError>;
+  create: (
+    intent: ReleaseIntent,
+    tested: TestedVersions | undefined
+  ) => Effect.Effect<SavedRelease, ReleaseError>;
   upload: (release: SavedRelease, bytes: Uint8Array) => Effect.Effect<SavedRelease, ReleaseError>;
   download: (release: SavedRelease) => Effect.Effect<Uint8Array, ReleaseError>;
   complete: (release: SavedRelease) => Effect.Effect<void, ReleaseError>;
   reservedCanaryVersions: () => Effect.Effect<readonly CanaryVersion[], ReleaseError>;
 };
-
-type CatalogEntry =
-  | { kind: "saved"; release: SavedRelease }
-  | { kind: "foreign" }
-  | { kind: "broken"; reason: string };
-type ReleaseCatalog = Map<string, CatalogEntry>;
 
 function assertSameIntent(saved: ReleaseIntent, intended: ReleaseIntent): void {
   if (
@@ -51,52 +80,6 @@ function assertSameIntent(saved: ReleaseIntent, intended: ReleaseIntent): void {
     saved.channel !== intended.channel
   )
     throw new Error("Release intent differs from the saved release");
-}
-
-function savedReleaseFrom(value: GitHubRelease, intent: ReleaseIntent): SavedRelease {
-  const assets = value.assets.filter((asset) => asset.name === releaseArchiveName);
-  if (assets.length > 1) throw new Error("Duplicate release archives");
-  return {
-    id: releaseId(value.id),
-    intent,
-    asset: classifyReleaseAsset(value.draft === true, assets[0]),
-  };
-}
-
-/**
- * One record's catalog entry. Ignored tags produce no entry; a record this owner cannot read
- * becomes `broken` so one damaged release does not fail the whole catalog listing.
- */
-function classifyCatalogEntry(value: GitHubRelease): CatalogEntry | undefined {
-  try {
-    const classification = classifyReleaseRecord(
-      value.tag_name,
-      value.body ?? "",
-      value.assets.map((asset) => asset.name)
-    );
-    switch (classification.kind) {
-      case "ignored":
-        return undefined;
-      case "foreign":
-        return { kind: "foreign" };
-      case "owned":
-      case "legacy":
-        return { kind: "saved", release: savedReleaseFrom(value, classification.intent) };
-    }
-  } catch (cause) {
-    return {
-      kind: "broken",
-      reason: cause instanceof Error ? cause.message : "Unreadable release record",
-    };
-  }
-}
-
-/** Builds a saved release from a response that must be a readable record of this owner. */
-function savedFromRecord(value: GitHubRelease): SavedRelease {
-  const entry = classifyCatalogEntry(value);
-  if (entry?.kind === "saved") return entry.release;
-  if (entry?.kind === "broken") throw new Error(entry.reason);
-  throw new Error("A foreign GitHub release occupies the record tag");
 }
 
 /**
@@ -117,26 +100,24 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     return object.sha;
   }
 
-  async function assertTagMatchesCommit(tag: string, saved: SavedRelease): Promise<void> {
+  async function assertTagMatchesCommit(saved: SavedRelease): Promise<void> {
+    const tag = recordTagText(saved.tag);
     const sha = await readTagSha(tag);
     if (sha !== saved.intent.commit) throw new Error(`Release tag ${tag} was moved from the release commit`);
   }
 
   async function listReleases(): Promise<ReleaseCatalog> {
-    const listed: ReleaseCatalog = new Map();
+    const releases: GitHubRelease[] = [];
     for (let page = 1; ; page += 1) {
       const pageItems = await client.json(
         await request(`${root}/releases?per_page=100&page=${String(page)}`),
         Schema.Array(GitHubRelease),
         "GitHub releases"
       );
-      for (const value of pageItems) {
-        const entry = classifyCatalogEntry(value);
-        if (entry !== undefined) listed.set(value.tag_name, entry);
-      }
+      releases.push(...pageItems);
       if (pageItems.length < 100) break;
     }
-    return listed;
+    return buildCatalog(releases);
   }
 
   // One listing per store instance; every later read and write goes through this same catalog.
@@ -145,41 +126,65 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     return catalog;
   }
 
-  async function remember(saved: SavedRelease): Promise<void> {
-    (await releaseCatalog()).set(releaseTag(saved.intent), { kind: "saved", release: saved });
+  async function remember(entry: RecordEntry): Promise<void> {
+    rememberRecord(await releaseCatalog(), entry);
   }
 
-  async function find(tag: string): Promise<SavedRelease | undefined> {
+  async function findByTag(requested: RecordTag): Promise<SavedRelease | undefined> {
+    if (requested.generation === "scoped" && requested.packageName !== packageName) {
+      throw otherPackageRecord(recordTagText(requested), requested.packageName, packageName);
+    }
     // Listing with push access includes drafts, unlike the published-release-by-tag endpoint.
-    const entry = (await releaseCatalog()).get(tag);
-    if (entry?.kind === "broken") {
-      throw new Error(`Release record ${tag} is damaged: ${entry.reason}`);
-    }
-    if (entry?.kind === "foreign") {
-      throw new Error(`A foreign GitHub release occupies release record ${tag}`);
-    }
-    if (entry?.kind === "saved") {
-      await assertTagMatchesCommit(tag, entry.release);
-      return entry.release;
-    }
-    return undefined;
+    const found = findExactRecord(await releaseCatalog(), packageName, requested);
+    if (found !== undefined) await assertTagMatchesCommit(found.release);
+    return found?.release;
   }
 
-  async function readSaved(id: ReleaseId): Promise<SavedRelease> {
-    const value = await client.jsonFrom(`${root}/releases/${String(id)}`, GitHubRelease, "GitHub release");
-    const saved = savedFromRecord(value);
-    await assertTagMatchesCommit(releaseTag(saved.intent), saved);
-    await remember(saved);
-    return saved;
+  async function findRecord(lookup: RecordLookup): Promise<SavedRelease | undefined> {
+    const found = findLogicalRecord(await releaseCatalog(), packageName, lookup);
+    if (found !== undefined) await assertTagMatchesCommit(found.release);
+    return found?.release;
   }
 
-  async function create(intent: ReleaseIntent): Promise<SavedRelease> {
-    const tag = releaseTag(intent);
-    const existing = await find(tag);
+  /**
+   * Re-reads the record `selected` came from and requires it to be the same record: same tag,
+   * attribution, intent, and tested versions, with its tag still at the release commit. The
+   * catalog learns the refreshed record only once it matches; on a mismatch the cached catalog is
+   * dropped, so the next read lists GitHub again rather than holding the old and the new tag.
+   */
+  async function refreshSelected(selected: SavedRelease): Promise<RecordEntry> {
+    const value = await client.jsonFrom(
+      `${root}/releases/${String(selected.id)}`,
+      GitHubRelease,
+      "GitHub release"
+    );
+    let current: RecordEntry;
+    try {
+      current = recordFromResponse(value);
+      if (!sameRecord(current.release, selected)) {
+        throw new Error(
+          `Release record ${recordTagText(selected.tag)} changed while its archive was packed; rerun its original Merge job`
+        );
+      }
+    } catch (error) {
+      catalog = undefined;
+      throw error;
+    }
+    await assertTagMatchesCommit(current.release);
+    await remember(current);
+    return current;
+  }
+
+  async function create(intent: ReleaseIntent, tested: TestedVersions | undefined): Promise<SavedRelease> {
+    // Rendering the body applies the tested-versions rule, before any request.
+    const body = serializeRecord(packageName, intent, tested);
+    // An intent is a lookup: its channel with its version or commit.
+    const existing = await findRecord(intent);
     if (existing !== undefined) {
       assertSameIntent(existing.intent, intent);
       return existing;
     }
+    const tag = formatRecordTag({ packageName, ...intent });
     const sha = await readTagSha(tag);
     if (sha === undefined) {
       await client.json(
@@ -193,32 +198,44 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     } else if (sha !== intent.commit) {
       throw new Error(`Existing release tag ${tag} points to a different commit`);
     }
-    const value = await client.json(
-      await request(`${root}/releases`, {
-        method: "POST",
-        body: JSON.stringify({
-          tag_name: tag,
-          target_commitish: intent.commit,
-          name: `${packageName} ${intent.version}`,
-          body: serializeIntent(intent),
-          draft: true,
-          prerelease: intent.channel === "canary",
-        }),
+    const response = await request(`${root}/releases`, {
+      method: "POST",
+      body: JSON.stringify({
+        tag_name: tag,
+        target_commitish: intent.commit,
+        name: `${packageName} ${intent.version}`,
+        body,
+        draft: true,
+        prerelease: intent.channel === "canary",
       }),
-      GitHubRelease,
-      "GitHub release"
-    );
-    const created = savedFromRecord(value);
-    assertSameIntent(created.intent, intent);
-    await remember(created);
-    return created;
+    });
+    let createdEntry: RecordEntry;
+    try {
+      createdEntry = recordFromResponse(await client.json(response, GitHubRelease, "GitHub release"));
+      const created = createdEntry.release;
+      assertSameIntent(created.intent, intent);
+      if (
+        recordTagText(created.tag) !== tag ||
+        created.packageName !== packageName ||
+        !sameTestedVersions(created.tested, tested)
+      ) {
+        throw new Error(
+          `Created release record ${recordTagText(created.tag)} differs from the requested ${tag}`
+        );
+      }
+    } catch (error) {
+      // GitHub accepted the draft, so the cached catalog no longer describes GitHub: relist.
+      catalog = undefined;
+      throw error;
+    }
+    await remember(createdEntry);
+    return createdEntry.release;
   }
 
   async function upload(release: SavedRelease, bytes: Uint8Array): Promise<SavedRelease> {
-    // Revalidate the intent and current asset before repairing an interrupted preparation.
-    // `readSaved` has already re-checked that the record tag still points at the release commit.
-    const current = await readSaved(release.id);
-    assertSameIntent(current.intent, release.intent);
+    // Revalidate the whole record and its current asset before repairing an interrupted preparation.
+    const refreshed = await refreshSelected(release);
+    const current = refreshed.release;
     if (current.asset.state === "uploaded") throw new Error("A recorded release archive cannot be replaced");
     if (current.asset.state === "starter") {
       await request(`${root}/releases/assets/${String(current.asset.id)}`, { method: "DELETE" });
@@ -231,13 +248,9 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
       GitHubReleaseAsset,
       "uploaded asset"
     );
-    const uploaded: SavedRelease = {
-      id: release.id,
-      intent: current.intent,
-      asset: classifyReleaseAsset(false, uploadedAsset),
-    };
+    const uploaded = withUploadedArchive(refreshed, classifyReleaseAsset(false, uploadedAsset));
     await remember(uploaded);
-    return uploaded;
+    return uploaded.release;
   }
 
   async function download(release: SavedRelease): Promise<Uint8Array> {
@@ -265,18 +278,13 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
   }
 
   async function reservedCanaryVersions(): Promise<readonly CanaryVersion[]> {
-    const versions: CanaryVersion[] = [];
-    for (const entry of (await releaseCatalog()).values()) {
-      if (entry.kind === "saved" && entry.release.intent.channel === "canary") {
-        versions.push(entry.release.intent.version);
-      }
-    }
-    return versions;
+    return reservedVersions(await releaseCatalog(), packageName);
   }
 
   return {
-    find: (tag) => liftPromise(() => find(tag)),
-    create: (intent) => liftPromise(() => create(intent)),
+    findByTag: (tag) => liftPromise(() => findByTag(tag)),
+    findRecord: (lookup) => liftPromise(() => findRecord(lookup)),
+    create: (intent, tested) => liftPromise(() => create(intent, tested)),
     upload: (release, bytes) => liftPromise(() => upload(release, bytes)),
     download: (release) => liftPromise(() => download(release)),
     complete: (release) => liftPromise(() => complete(release)),

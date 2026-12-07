@@ -22,23 +22,70 @@ export function readStableVersion(packageDirectory: string): Effect.Effect<Stabl
   return lift(() => assertStableReleaseVersion(readManifestVersion(packageDirectory)));
 }
 
-/** The release PR is complete only when its stable bump, changelog, and consumed changesets agree. */
-export function assertStableBump(
-  previous: StableVersion,
-  current: StableVersion,
+function changesetsConsumed(root: string): void {
+  const pending = readdirSync(resolve(root, ".changeset")).filter(
+    (name) => name.endsWith(".md") && name !== "README.md"
+  );
+  if (pending.length !== 0)
+    throw new Error("Release PR did not consume all changesets; refresh it against main before merging");
+}
+
+function changelogNamesVersion(packageDirectory: string, version: StableVersion): void {
+  const changelog = readFileSync(resolve(packageDirectory, "CHANGELOG.md"), "utf8");
+  if (!changelog.split("\n").includes(`## ${version}`))
+    throw new Error("Stable version is missing from the changelog");
+}
+
+/** One package's stable version on the release PR's base branch and in its checkout. */
+type StableBump = {
+  readonly packageDirectory: string;
+  readonly previous: StableVersion;
+  readonly current: StableVersion;
+};
+
+/** A named package's stable bump, as a release PR check over several packages reads it. */
+export type ReleasePrBump = StableBump & { readonly packageName: string };
+
+/** Every changeset is consumed and each bumped package's changelog names its new version. */
+function assertBumpsRecorded(root: string, bumped: readonly StableBump[]): void {
+  changesetsConsumed(root);
+  for (const bump of bumped) changelogNamesVersion(bump.packageDirectory, bump.current);
+}
+
+/** One package's release PR is complete only when it bumps the package and records the bump. */
+function assertStableBump(root: string, bump: StableBump): void {
+  if (compareStableVersions(bump.current, bump.previous) <= 0)
+    throw new Error("Stable version must increase");
+  assertBumpsRecorded(root, [bump]);
+}
+
+/**
+ * The release PR rule. One package must be bumped. Several packages of one checkout pass when none
+ * decreases and at least one is bumped; a package the release PR leaves alone passes. Either way
+ * every changeset is consumed and each bumped package's changelog names its new version.
+ *
+ * @param root - The checkout root that holds `.changeset`.
+ * @param bumps - Each package's previous and current stable version.
+ * @returns An effect that fails, naming the broken rule, when the release PR is incomplete.
+ */
+export function assertReleasePrBumps(
   root: string,
-  packageDirectory: string
+  bumps: readonly [ReleasePrBump, ...ReleasePrBump[]]
 ): Effect.Effect<void, ReleaseError> {
   return lift(() => {
-    if (compareStableVersions(current, previous) <= 0) throw new Error("Stable version must increase");
-    const pending = readdirSync(resolve(root, ".changeset")).filter(
-      (name) => name.endsWith(".md") && name !== "README.md"
-    );
-    if (pending.length !== 0)
-      throw new Error("Release PR did not consume all changesets; refresh it against main before merging");
-    const changelog = readFileSync(resolve(packageDirectory, "CHANGELOG.md"), "utf8");
-    if (!changelog.split("\n").includes(`## ${current}`))
-      throw new Error("Stable version is missing from the changelog");
+    const [only, ...siblings] = bumps;
+    if (siblings.length === 0) return assertStableBump(root, only);
+    const bumped = bumps.filter(({ packageName, previous, current }) => {
+      const order = compareStableVersions(current, previous);
+      if (order < 0) {
+        throw new Error(`Stable version of ${packageName} must not decrease (${previous} to ${current})`);
+      }
+      return order > 0;
+    });
+    if (bumped.length === 0) {
+      throw new Error(`Release PR bumps none of ${bumps.map((bump) => bump.packageName).join(", ")}`);
+    }
+    assertBumpsRecorded(root, bumped);
   });
 }
 
@@ -91,7 +138,7 @@ export function createStableReleaseGate(
     Effect.gen(function* () {
       const current = yield* readStableVersion(packageDirectory);
       if (current === previous) return { channel: "canary", current } as const;
-      yield* assertStableBump(previous, current, root, packageDirectory);
+      yield* lift(() => assertStableBump(root, { packageDirectory, previous, current }));
       yield* liftPromise(() => assertMergedReleasePullRequest(client, commit, trackedBranch));
       return { channel: "stable", version: current } as const;
     });

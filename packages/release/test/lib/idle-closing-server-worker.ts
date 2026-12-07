@@ -41,7 +41,8 @@ function route(request: Request, body: string): Reply {
   if (key === "GET /@acme%2fmissing") return { kind: "late-not-found" };
   if (key === "GET /repos/acme/ui/releases") return { kind: "json", status: 200, body: [] };
   if (key.startsWith("GET /repos/acme/ui/git/ref/tags/")) {
-    const ref = records.get(path);
+    // The store percent-encodes the tag, as GitHub accepts; the ref was filed under its raw name.
+    const ref = records.get(decodeURIComponent(path));
     return ref === undefined ? { kind: "late-not-found" } : { kind: "json", status: 200, body: ref };
   }
   if (key === "POST /repos/acme/ui/git/refs") {

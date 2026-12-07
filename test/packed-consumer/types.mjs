@@ -16,6 +16,7 @@ import {
   assertCanaryReleaseVersion,
   assertReleaseVersion,
   checkReleasePr,
+  parseRecordTag,
   readManifestVersion,
   releaseCheckedCommit,
   resolveReleasePackage,
@@ -24,8 +25,10 @@ import {
 } from "@elmeragroup/internal/release";
 import type {
   PackAndVerify,
+  ParsedRecordTag,
   ReleaseIntent,
   ReleasePackage,
+  TestedVersions,
 } from "@elmeragroup/internal/release";
 void ProjectExtractor;
 void elmera;
@@ -39,7 +42,19 @@ const releasePackage: ReleasePackage = resolveReleasePackage(".", ".", "canary-c
 const adapter: PackAndVerify = { pack: (_intent: ReleaseIntent) => new Uint8Array() };
 void checkReleasePr(releasePackage);
 void releaseCheckedCommit(releasePackage, adapter, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+const tested: TestedVersions = { "@acme/app": "0.2.0", "@acme/app-effect": "0.3.0" };
+void releaseCheckedCommit(releasePackage, adapter, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", { tested });
+void checkReleasePr([releasePackage, releasePackage]);
 void retryRelease(releasePackage, "v0.2.0");
+const parsedTag: ParsedRecordTag | undefined = parseRecordTag("@acme/app@v0.2.0");
+if (parsedTag?.generation === "scoped") {
+  const taggedPackage: string = parsedTag.packageName;
+  void taggedPackage;
+}
+if (parsedTag?.channel === "canary") {
+  const taggedCommit: string = parsedTag.commit;
+  void taggedCommit;
+}
 const options: GenerateApiArtifactsOptions = {
   projectRoot: ".",
   tsconfigPath: "tsconfig.json",
