@@ -4,10 +4,10 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 
 import { lift, ReleaseError } from "./errors.ts";
-import type { VerifiedRelease } from "./intent.ts";
+import type { CanaryIntent, VerifiedRelease } from "./intent.ts";
 import type { NpmPublisher, Registry } from "./npm.ts";
 import { distTagFor, npmIdentity, planPublication } from "./policy.ts";
-import type { CommitAncestry } from "./policy.ts";
+import type { CommitAncestry, Supersession } from "./policy.ts";
 
 /**
  * Everything publication reads from the engine; `ReleaseDeps` is a superset, and
@@ -85,15 +85,26 @@ function confirmRegistry(
   );
 }
 
-/** Uploads the archive and returns the first registry read that shows those exact bytes. */
+/** How npm came to hold the archive: this call's publish succeeded, or npm already had it. */
+type ArchiveSource = "uploaded" | "already-on-npm";
+
+/**
+ * Uploads the archive and returns the first registry read that shows those exact bytes, with how
+ * npm came to hold them. A rejected publish whose bytes npm then shows is `already-on-npm`: npm
+ * refuses a version it already has, so the rejection is the evidence that an earlier run uploaded
+ * it. The rejection's text is not parsed, so a publish npm accepted but reported as failed counts
+ * the same way.
+ */
 function uploadAndConfirm(
   release: VerifiedRelease,
   deps: PublicationDeps
-): Effect.Effect<Registry, ReleaseError> {
+): Effect.Effect<{ readonly registry: Registry; readonly archive: ArchiveSource }, ReleaseError> {
   return Effect.gen(function* () {
     const published = yield* Effect.result(deps.npm.publish(release.archive));
     const confirmed = yield* confirmRegistry(deps, (registry) => npmIdentity(release, registry) === "match");
-    if (confirmed !== undefined) return confirmed;
+    if (confirmed !== undefined) {
+      return { registry: confirmed, archive: Result.isFailure(published) ? "already-on-npm" : "uploaded" };
+    }
     if (Result.isFailure(published)) {
       return yield* new ReleaseError({
         message: unverifiedPublication,
@@ -121,22 +132,36 @@ function promoteAndConfirm(
 }
 
 /**
+ * What publication did: npm holds the release, uploaded by this call's successful publish or
+ * already there, or a newer release of the named kind owns the channel and npm never received
+ * this one.
+ */
+export type PublicationResult =
+  | { readonly kind: "published"; readonly archive: ArchiveSource }
+  | { readonly kind: "superseded"; readonly reason: Supersession; readonly canary: CanaryIntent };
+
+/**
  * Publishes a verified release against the registry: uploads and confirms the archive when npm does
- * not have it, promotes the channel dist-tag when policy says so, and reports `"superseded"` when a
- * newer release owns the channel. A same-version identity mismatch and confirmation timeouts fail.
+ * not have it, promotes the channel dist-tag when policy says so, and reports which kind of release
+ * supersedes it when a newer release owns the channel. A same-version identity mismatch and
+ * confirmation timeouts fail.
  */
 export function publishVerifiedRelease(
   release: VerifiedRelease,
   deps: PublicationDeps
-): Effect.Effect<"published" | "superseded", ReleaseError> {
+): Effect.Effect<PublicationResult, ReleaseError> {
   return Effect.gen(function* () {
     const registry = yield* deps.readRegistry();
     const intended = yield* lift(() => planPublication(release, registry, deps.ancestry));
-    if (intended.kind === "superseded") return "superseded";
-    const confirmed = intended.upload ? yield* uploadAndConfirm(release, deps) : registry;
+    if (intended.kind === "superseded") return intended;
+    if (!intended.upload) {
+      if (intended.promote) yield* promoteAndConfirm(release, deps);
+      return { kind: "published", archive: "already-on-npm" } as const;
+    }
+    const confirmed = yield* uploadAndConfirm(release, deps);
     // Promotion is re-decided against the registry read that confirmed the upload.
-    const confirmedPlan = yield* lift(() => planPublication(release, confirmed, deps.ancestry));
+    const confirmedPlan = yield* lift(() => planPublication(release, confirmed.registry, deps.ancestry));
     if (confirmedPlan.kind === "publish" && confirmedPlan.promote) yield* promoteAndConfirm(release, deps);
-    return "published";
+    return { kind: "published", archive: confirmed.archive } as const;
   });
 }

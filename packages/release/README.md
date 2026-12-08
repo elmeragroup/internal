@@ -12,7 +12,7 @@ its `name` matches.
 
 ## Operations
 
-The engine exports three Effect operations. Importing this module does not publish, mutate the
+The engine exports three Effect operations and the record tag grammar. Importing this module does not publish, mutate the
 filesystem, or read credentials. GitHub token and repository are validated when an operation that
 needs them runs, not at import time. `resolveReleasePackage` may read `package.json` when called; the
 engine module does not call it at top level.
@@ -24,9 +24,10 @@ releaseCheckedCommit(
   adapter: PackAndVerify,
   commit: string,
   options?: { tested?: TestedVersions }
-): Effect<void, ReleaseError>
-retryRelease(pkg: ReleasePackage, recordTag: string): Effect<void, ReleaseError>
+): Effect<ReleaseOutcome, ReleaseError>
+retryRelease(pkg: ReleasePackage, recordTag: string): Effect<ReleaseOutcome, ReleaseError>
 parseRecordTag(tag: string): ParsedRecordTag | undefined
+formatRecordTag(key: RecordKey): string
 ```
 
 - `checkReleasePr` checks a stable release PR against the remote-tracking base (`origin/<branch>`
@@ -55,6 +56,83 @@ parseRecordTag(tag: string): ParsedRecordTag | undefined
   telling you to rerun the original Merge job.
 - `parseRecordTag` splits a record tag into its generation, package, channel, and version or
   commit, and returns `undefined` for any other string.
+- `formatRecordTag` writes the scoped tag the store creates for a package and a stable version or
+  canary commit, as plain strings. It throws when the package name, version or commit is malformed,
+  or when the tag is not a valid git ref. `parseRecordTag` reads every tag it returns back into its
+  key. The parser still accepts some scoped tags the formatter refuses, such as
+  `@a.lock/x@canary-<sha>`, because reading a tag does not need it to be a valid git ref.
+
+### Outcomes
+
+`releaseCheckedCommit` and `retryRelease` succeed with what the call did
+([ADR 0010](../../docs/adr/0010-release-calls-report-their-outcome.md)):
+
+```ts
+type ReleaseOutcome =
+  | { _tag: "Published"; packageName: string; tag: string; intent: ReleaseIntent }
+  // Planning skipped the checked commit before reserving a record.
+  | {
+      _tag: "Skipped";
+      packageName: string;
+      reason: "canary-superseded" | "stable-superseded" | "regressed-base";
+      commit: CommitSha;
+      record: undefined;
+    }
+  // Publication found a newer release covering the recorded canary; its intent names the commit.
+  | {
+      _tag: "Skipped";
+      packageName: string;
+      reason: "canary-superseded" | "stable-superseded";
+      record: { tag: string; intent: CanaryIntent };
+    }
+  // An earlier call finished the record, and npm already holds its archive.
+  | {
+      _tag: "Skipped";
+      packageName: string;
+      reason: "already-released";
+      record: { tag: string; intent: ReleaseIntent };
+    };
+```
+
+Switch on `_tag`, then on `reason`; `record` tells a planning skip from a recorded one.
+
+`tag` is the record tag as the record lives: scoped for a new record, `v<version>` or
+`canary-<commit>` for a legacy record that a retry or a resume finishes. A call ends without
+publishing in these cases:
+
+| Where                                                      | Reason                                                     | `record`           |
+| ---------------------------------------------------------- | ---------------------------------------------------------- | ------------------ |
+| Canary planning                                            | `canary-superseded`, `stable-superseded`, `regressed-base` | `undefined`        |
+| Publishing a recorded canary that npm never received       | `canary-superseded`, `stable-superseded`                   | the release record |
+| A record an earlier call finished, whose archive npm holds | `already-released`                                         | the release record |
+
+Planning reports `regressed-base` when the planned base is older than a canary version that is
+published or only reserved by another record. `stable-superseded` also covers a published stable at
+or above the canary's base, with or without commit metadata.
+
+A record is finished once GitHub reports its release with `draft: false`. When a GitHub answer
+leaves out `draft`, the store reads the release by id. When that answer leaves it out too, the call
+fails with a `ReleaseError` naming the tag. The completion `PATCH` must answer with the same release
+under the same tag, still holding the verified archive. An answer without `draft: false` makes the
+store read the release again. A release retagged during publication fails the call, naming both
+tags, and so does a published release without its verified archive. On a re-run or a retry the engine
+still verifies the recorded archive and checks it against npm, then returns `already-released`
+without sending the completion `PATCH` again. npm counts as already holding the archive when the
+first registry read shows it, or when `npm publish` fails and a later read shows the same bytes. A
+draft record whose version npm already holds, left by a run that failed after uploading, finishes
+as `Published`, because no earlier call reported it. Every other failure stays a `ReleaseError`.
+
+A caller that announces each `Published` outcome may miss an announcement but does not repeat one
+on public npm. When the engine cannot tell which call did the work, it reports `Skipped`: a
+completion whose GitHub reply was lost fails the call and the next call returns `already-released`,
+and an upload of a finished record whose npm reply was lost returns `already-released`. A GitHub
+answer without `draft` makes the store read the release by id, so it never leads to a second
+`Published`. The engine uploads a finished record again when npm does not show its version, and
+only a registry that accepts a second upload of the same version then reports `Published` a second
+time. Public npm refuses that upload, even for an unpublished version
+([npm unpublish policy](https://docs.npmjs.com/policies/unpublish/)). If the first upload is not
+visible yet, the engine finds the same bytes and returns `already-released`; if the version was
+unpublished, the call fails.
 
 The engine reads `repository` and `token` from `GITHUB_REPOSITORY` and `GH_TOKEN` inside each
 operation. Tests inject an environment through the internal `createReleaseOperations`

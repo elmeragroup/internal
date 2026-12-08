@@ -65,7 +65,7 @@ function publish(target: VerifiedRelease, deps: PublicationDeps) {
 describe("verified publication", () => {
   it("uploads the verified archive then promotes after checking npm identity", async () => {
     const { registry, publishes, promotions, deps } = publication();
-    await expect(publish(release, deps)).resolves.toBe("published");
+    await expect(publish(release, deps)).resolves.toEqual({ kind: "published", archive: "uploaded" });
     expect(publishes).toEqual([release.archive]);
     expect(registry.versions.get(release.version)).toEqual({ commit, integrity: release.integrity });
     expect(promotions).toEqual([{ version: release.version, tag: "canary" }]);
@@ -89,7 +89,7 @@ describe("verified publication", () => {
     };
     Object.assign(deps, liveConfirmation);
     const exit = await publishOnTestClock(release, deps);
-    expect(exit).toEqual(Exit.succeed("published"));
+    expect(exit).toEqual(Exit.succeed({ kind: "published", archive: "uploaded" }));
     expect(pendingTag).toEqual({ version: release.version, tag: "canary" });
     expect(registryReads).toBe(5);
   });
@@ -100,7 +100,8 @@ describe("verified publication", () => {
       registry.versions.set(release.version, { commit, integrity: release.integrity });
       return Effect.fail(new ReleaseError({ message: "connection lost" }));
     };
-    await expect(publish(release, deps)).resolves.toBe("published");
+    // A failed publish is not parsed, so npm holding the bytes afterwards counts as already there.
+    await expect(publish(release, deps)).resolves.toEqual({ kind: "published", archive: "already-on-npm" });
     expect(registry.versions.get(release.version)).toEqual({ commit, integrity: release.integrity });
     expect(registry.tags.get("canary")).toBe(release.version);
   });
@@ -108,7 +109,7 @@ describe("verified publication", () => {
   it("retries without uploading an already verified version", async () => {
     const { registry, publishes, deps } = publication();
     registry.versions.set(release.version, { commit, integrity: release.integrity });
-    await expect(publish(release, deps)).resolves.toBe("published");
+    await expect(publish(release, deps)).resolves.toEqual({ kind: "published", archive: "already-on-npm" });
     expect(publishes).toEqual([]);
     expect(registry.tags.get("canary")).toBe(release.version);
   });
@@ -142,7 +143,11 @@ describe("verified publication", () => {
     const { registry, publishes, promotions, deps } = publication();
     registry.versions.set("0.2.0-canary.10", { commit: newerCommit, integrity: "other" });
     registry.tags.set("canary", "0.2.0-canary.10");
-    await expect(publish(release, deps)).resolves.toBe("superseded");
+    await expect(publish(release, deps)).resolves.toEqual({
+      kind: "superseded",
+      reason: "canary-superseded",
+      canary: { channel: "canary", version: "0.2.0-canary.11", commit },
+    });
     expect(publishes).toEqual([]);
     expect(promotions).toEqual([]);
     expect(registry.tags.get("canary")).toBe("0.2.0-canary.10");
@@ -165,8 +170,14 @@ describe("verified publication", () => {
       }
       // An already published version is reported as published but neither uploaded nor promoted;
       // a version that npm never accepted is superseded outright.
-      await expect(publish(release, deps)).resolves.toBe(
-        state === "already-uploaded" ? "published" : "superseded"
+      await expect(publish(release, deps)).resolves.toEqual(
+        state === "already-uploaded"
+          ? { kind: "published", archive: "already-on-npm" }
+          : {
+              kind: "superseded",
+              reason: "canary-superseded",
+              canary: { channel: "canary", version: "0.2.0-canary.11", commit },
+            }
       );
       expect(publishes).toEqual([]);
       expect(promotions).toEqual([]);
@@ -181,7 +192,7 @@ describe("verified publication", () => {
       registry.versions.set("0.2.0-canary.12", { commit: newerCommit, integrity: "newer" });
       return Effect.void;
     };
-    await expect(publish(release, deps)).resolves.toBe("published");
+    await expect(publish(release, deps)).resolves.toEqual({ kind: "published", archive: "uploaded" });
     expect(publishes).toHaveLength(1);
     expect(promotions).toEqual([]);
     expect(registry.tags.has("canary")).toBe(false);
@@ -190,7 +201,11 @@ describe("verified publication", () => {
   it("skips a prepared canary once its stable base has shipped", async () => {
     const { registry, publishes, promotions, deps } = publication();
     registry.versions.set("0.2.0", { commit: newerCommit, integrity: "stable" });
-    await expect(publish(release, deps)).resolves.toBe("superseded");
+    await expect(publish(release, deps)).resolves.toEqual({
+      kind: "superseded",
+      reason: "stable-superseded",
+      canary: { channel: "canary", version: "0.2.0-canary.11", commit },
+    });
     expect(publishes).toEqual([]);
     expect(promotions).toEqual([]);
     expect([...registry.versions.keys()]).toEqual(["0.2.0"]);
@@ -207,7 +222,7 @@ describe("verified publication", () => {
     const { registry, publishes, promotions, deps } = publication(stable);
     registry.versions.set("0.2.0", { commit: newerCommit, integrity: "newer" });
     registry.tags.set("latest", "0.2.0");
-    await expect(publish(stable, deps)).resolves.toBe("published");
+    await expect(publish(stable, deps)).resolves.toEqual({ kind: "published", archive: "uploaded" });
     expect(publishes).toEqual([stable.archive]);
     expect(promotions).toEqual([]);
     expect(registry.tags.get("latest")).toBe("0.2.0");
@@ -319,7 +334,7 @@ describe("registry confirmation window", () => {
         })
       );
     const exit = await publishOnTestClock(release, deps);
-    expect(exit).toEqual(Exit.succeed("published"));
+    expect(exit).toEqual(Exit.succeed({ kind: "published", archive: "uploaded" }));
     expect(publishes).toEqual([release.archive]);
     expect(promotions).toEqual([{ version: release.version, tag: "canary" }]);
     expect(registry.tags.get("canary")).toBe(release.version);
@@ -364,7 +379,7 @@ describe("registry integrity", () => {
   it("still publishes when an unrelated historical version lacks integrity", async () => {
     const { registry, publishes, deps } = publication();
     registry.versions.set("0.1.0", { commit: unrelatedCommit });
-    await expect(publish(release, deps)).resolves.toBe("published");
+    await expect(publish(release, deps)).resolves.toEqual({ kind: "published", archive: "uploaded" });
     expect(publishes).toEqual([release.archive]);
   });
 });

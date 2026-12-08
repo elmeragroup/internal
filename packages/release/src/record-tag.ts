@@ -1,3 +1,5 @@
+import * as Schema from "effect/Schema";
+
 import { assertCommit, isCommit } from "./intent.ts";
 import type { CommitSha } from "./intent.ts";
 import { assertStableReleaseVersion, isStableReleaseVersion } from "./version.ts";
@@ -11,6 +13,7 @@ import type { StableVersion } from "./version.ts";
  */
 
 const stablePrefix = "v";
+const isText = Schema.is(Schema.String);
 const canaryPrefix = "canary-";
 
 /** One npm name segment: lowercase `[a-z0-9._-]`, never starting with `.` or `_`. */
@@ -49,8 +52,14 @@ export type RecordTag =
   | ({ readonly generation: "scoped"; readonly packageName: string } & RecordLookup)
   | ({ readonly generation: "legacy" } & RecordLookup);
 
-/** The scoped record key a new record is written under. */
-export type RecordKey = { readonly packageName: string } & RecordLookup;
+/**
+ * The parts of the scoped tag a new record is written under: the package with a stable version or
+ * a canary source commit. It mirrors the scoped shapes of `ParsedRecordTag` in plain strings, so a
+ * scoped parsed tag formats back to its text; `formatRecordTag` checks every field.
+ */
+export type RecordKey =
+  | { readonly packageName: string; readonly channel: "stable"; readonly version: string }
+  | { readonly packageName: string; readonly channel: "canary"; readonly commit: string };
 
 /**
  * Whether `name` may name a record's package: an npm package name, optionally `@scope/`-prefixed,
@@ -140,19 +149,45 @@ function refFormatProblem(ref: string): string | undefined {
 }
 
 /**
- * Formats the scoped tag a new record is written under. Throws, naming the bad field, when the
- * package name, version or commit is malformed, and naming the tag when `refs/tags/<tag>` is not a
- * valid git ref (for example a scope ending in `.lock`).
+ * `value`, checked at run time to be a string. JavaScript callers are not held to `RecordKey`, so
+ * each field the formatter reads is checked before its grammar. The error names the field but not
+ * the value, because converting an arbitrary value to text can itself throw.
+ */
+function textField(field: "package name" | "channel" | "version" | "commit", value: string): string {
+  if (!isText(value)) throw new Error(`Record tag ${field} is not a string`);
+  return value;
+}
+
+/** The lookup a record key names; any channel other than `stable` or `canary` throws. */
+function recordKeyLookup(key: RecordKey): RecordLookup {
+  const channel = textField("channel", key.channel);
+  switch (key.channel) {
+    case "stable":
+      return { channel: "stable", version: assertStableReleaseVersion(textField("version", key.version)) };
+    case "canary":
+      return { channel: "canary", commit: assertCommit(textField("commit", key.commit)) };
+    default:
+      throw new Error(`Record tag channel ${channel} is neither stable nor canary`);
+  }
+}
+
+/**
+ * Formats the scoped tag a new record is written under: `<package>@v<version>` or
+ * `<package>@canary-<commit>`. This is the one source of the tag grammar the engine writes, and
+ * `parseRecordTag` reads every tag it returns back into `key`.
+ *
+ * @param key - The package and its stable version or full lowercase canary commit SHA.
+ * @returns The scoped record tag, such as `@elmeragroup/fuse@v1.2.0`.
+ * @throws When the package name, channel, version or commit is missing or malformed, naming the bad
+ *   field, or when `refs/tags/<tag>` is not a valid git ref (for example a scope ending in `.lock`),
+ *   naming the tag. A caller that passes values the engine produced never sees it.
  */
 export function formatRecordTag(key: RecordKey): string {
-  if (!isRecordPackageName(key.packageName)) {
-    throw new Error(`Record tag package name ${key.packageName} is not a lowercase npm package name`);
+  const packageName = textField("package name", key.packageName);
+  if (!isRecordPackageName(packageName)) {
+    throw new Error(`Record tag package name ${packageName} is not a lowercase npm package name`);
   }
-  const lookup: RecordLookup =
-    key.channel === "stable"
-      ? { channel: "stable", version: assertStableReleaseVersion(key.version) }
-      : { channel: "canary", commit: assertCommit(key.commit) };
-  const tag = scopedTagText(key.packageName, lookup);
+  const tag = scopedTagText(packageName, recordKeyLookup(key));
   const problem = refFormatProblem(`refs/tags/${tag}`);
   if (problem !== undefined) {
     throw new Error(`Record tag ${tag} cannot be a git tag: refs/tags/${tag} ${problem}`);

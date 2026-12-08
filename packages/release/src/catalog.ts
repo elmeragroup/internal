@@ -4,7 +4,7 @@ import { legacyTagText, recordTagText, scopedTagText } from "./record-tag.ts";
 import type { RecordLookup, RecordTag } from "./record-tag.ts";
 import { classifyReleaseAsset, classifyReleaseRecord, releaseArchiveName } from "./record.ts";
 import type { ClassifiedRecord, ReleaseAsset } from "./record.ts";
-import type { SavedRelease } from "./store.ts";
+import type { ListedRelease } from "./store.ts";
 import { sameTestedVersions } from "./tested-versions.ts";
 import type { CanaryVersion } from "./version.ts";
 
@@ -36,14 +36,14 @@ type ForeignEntry = ReleaseFacts & { readonly kind: "foreign"; readonly tag: Rec
 type SavedEntry = ReleaseFacts & {
   readonly kind: "saved";
   readonly tag: RecordTag;
-  readonly release: SavedRelease & { readonly packageName: string };
+  readonly release: ListedRelease & { readonly packageName: string };
 };
 
 /** A readable legacy record whose title names no package. */
 type UnattributedEntry = ReleaseFacts & {
   readonly kind: "unattributed";
   readonly tag: RecordTag;
-  readonly release: SavedRelease & { readonly packageName: undefined };
+  readonly release: ListedRelease & { readonly packageName: undefined };
 };
 
 /**
@@ -90,10 +90,21 @@ function releaseFacts(value: GitHubRelease): ReleaseFacts {
   };
 }
 
+/**
+ * The status GitHub reports: `completed` only for `draft: false`, and `unknown` for an answer
+ * without the field. Neither guess is safe. Reading it as a draft would publish a finished record
+ * again and report a second `Published`; reading it as completed could skip a needed completion.
+ * The store reads the release by id before it returns a record whose status is `unknown`.
+ */
+function recordStatus(value: GitHubRelease): ListedRelease["status"] {
+  if (value.draft === undefined) return "unknown";
+  return value.draft ? "draft" : "completed";
+}
+
 function savedReleaseFrom(
   value: GitHubRelease,
   classified: ClassifiedRecord & { kind: "valid" }
-): SavedRelease {
+): ListedRelease {
   const assets = value.assets.filter((asset) => asset.name === releaseArchiveName);
   if (assets.length > 1) throw new Error("Duplicate release archives");
   return {
@@ -102,11 +113,13 @@ function savedReleaseFrom(
     packageName: classified.packageName,
     intent: classified.intent,
     tested: classified.tested,
-    asset: classifyReleaseAsset(value.draft === true, assets[0]),
+    status: recordStatus(value),
+    // A release whose answer leaves out `draft` may be a draft, so it may still hold a starter.
+    asset: classifyReleaseAsset(value.draft !== false, assets[0]),
   };
 }
 
-function recordEntry(facts: ReleaseFacts, release: SavedRelease): RecordEntry {
+function recordEntry(facts: ReleaseFacts, release: ListedRelease): RecordEntry {
   const { packageName } = release;
   return packageName === undefined
     ? { ...facts, kind: "unattributed", tag: release.tag, release: { ...release, packageName } }
@@ -215,7 +228,7 @@ export function recordFromResponse(value: GitHubRelease): RecordEntry {
 }
 
 /** Whether two saved records are the same record: tag, attribution, intent, and tested versions. */
-export function sameRecord(left: SavedRelease, right: SavedRelease): boolean {
+export function sameRecord(left: ListedRelease, right: ListedRelease): boolean {
   return (
     recordTagText(left.tag) === recordTagText(right.tag) &&
     left.packageName === right.packageName &&

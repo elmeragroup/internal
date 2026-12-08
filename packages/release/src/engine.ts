@@ -15,8 +15,11 @@ import type { ReleaseEnvironment } from "./github.ts";
 import { assertCommit } from "./intent.ts";
 import type { CanaryIntent, CommitSha, ReleaseIntent, StableIntent, VerifiedRelease } from "./intent.ts";
 import { createNpmPublisher, readRegistry } from "./npm.ts";
+import { alreadyReleasedSkip, plannedSkip, publishedOutcome, supersededSkip } from "./outcome.ts";
+import type { ReleaseOutcome, ReleaseRecordIdentity } from "./outcome.ts";
 import { changesetBaseBranch, plannedCanaryBase } from "./plan.ts";
 import { decideCanary } from "./policy.ts";
+import type { CanarySkip } from "./policy.ts";
 import { liveConfirmation, publishVerifiedRelease } from "./publication.ts";
 import type { PublicationDeps } from "./publication.ts";
 import { decodeRecordTag, recordTagText } from "./record-tag.ts";
@@ -110,38 +113,63 @@ function recordRelease(
   });
 }
 
+function recordIdentity(saved: SavedRelease): ReleaseRecordIdentity {
+  return { tag: recordTagText(saved.tag), intent: saved.intent };
+}
+
+/**
+ * Publishes a verified record and reports what this call did. A record published by an earlier
+ * call, whose archive npm already holds, is `already-released`: it is verified but not patched
+ * again, so a re-run neither reports a second release nor needs the record write a workflow
+ * change may forbid. A draft record finishes as `Published` even when npm already holds its
+ * version, because no earlier call finished it.
+ */
 function finishRelease(
   saved: SavedRelease,
   release: VerifiedRelease,
   pkg: ReleasePackage,
   deps: ReleaseDeps
-): Effect.Effect<void, ReleaseError> {
+): Effect.Effect<ReleaseOutcome, ReleaseError> {
   return Effect.gen(function* () {
     const result = yield* publishVerifiedRelease(release, deps);
-    if (result === "superseded") {
-      deps.log(`Skipping superseded canary ${saved.intent.version}; its draft record remains reserved`);
-      return;
+    const record = recordIdentity(saved);
+    if (result.kind === "superseded") {
+      deps.log(`Skipping superseded canary ${saved.intent.version}; its release record remains reserved`);
+      return supersededSkip(pkg.packageName, result.reason, { tag: record.tag, intent: result.canary });
     }
-    yield* deps.store.complete(saved);
+    if (saved.status === "completed" && result.archive === "already-on-npm") {
+      deps.log(
+        `Record ${record.tag} was already released; npm holds ${pkg.packageName}@${saved.intent.version}`
+      );
+      return alreadyReleasedSkip(pkg.packageName, record);
+    }
+    if (saved.status === "draft") yield* deps.store.complete(saved);
     deps.log(
-      `Released ${pkg.packageName}@${saved.intent.version} from ${saved.intent.commit}. Record: ${recordTagText(saved.tag)}`
+      `Released ${pkg.packageName}@${saved.intent.version} from ${saved.intent.commit}. Record: ${record.tag}`
     );
+    return publishedOutcome(pkg.packageName, record);
   });
 }
 
+/** What planning decided for a checked commit: the intent to release, or why it cuts nothing. */
+type MainReleasePlan =
+  | { readonly kind: "release"; readonly intent: ReleaseIntent }
+  | { readonly kind: "skip"; readonly reason: CanarySkip };
+
+/** The intent a checked commit releases, or the policy reason planning skips it. */
 function mainReleaseIntent(
   commit: CommitSha,
   deps: CheckedCommitDeps
-): Effect.Effect<ReleaseIntent | undefined, ReleaseError> {
+): Effect.Effect<MainReleasePlan, ReleaseError> {
   return Effect.gen(function* () {
     const previous = yield* deps.git.stableVersionAt(`${commit}^1`);
     const line = yield* deps.stableGate(commit, previous);
     if (line.channel === "stable") {
       const stable: StableIntent = { channel: "stable", version: line.version, commit };
-      return stable;
+      return { kind: "release", intent: stable };
     }
     const recorded = yield* deps.store.findRecord({ channel: "canary", commit });
-    if (recorded !== undefined) return recorded.intent;
+    if (recorded !== undefined) return { kind: "release", intent: recorded.intent };
     const base = yield* deps.plannedCanaryBase(line.current);
     const registry = yield* deps.readRegistry();
     const reserved = yield* deps.store.reservedCanaryVersions();
@@ -150,10 +178,10 @@ function mainReleaseIntent(
     );
     if ("skip" in decision) {
       deps.log(decision.reason);
-      return undefined;
+      return { kind: "skip", reason: decision.skip };
     }
     const canary: CanaryIntent = { channel: "canary", version: decision.cut, commit };
-    return canary;
+    return { kind: "release", intent: canary };
   });
 }
 
@@ -198,34 +226,40 @@ function testedForIntent(
   return recordTestedVersions(pkg.packageName, intent, tested);
 }
 
-/** Shared engine for a checked-commit publication. Pack-and-verify is an argument, not a Layer. */
+/**
+ * Shared engine for a checked-commit publication. Pack-and-verify is an argument, not a Layer.
+ * Returns what the call did; it is the one source of the outcome.
+ */
 export function executeCheckedCommit(
   pkg: ReleasePackage,
   adapter: PackAndVerify,
   commit: string,
   deps: CheckedCommitDeps,
   options: CheckedCommitOptions = {}
-): Effect.Effect<void, ReleaseError, Scope.Scope> {
+): Effect.Effect<ReleaseOutcome, ReleaseError, Scope.Scope> {
   return Effect.gen(function* () {
     const checked = yield* lift(() => assertCommit(commit));
     const { tested: requested } = options;
     // Validated before any skip path, so a malformed map fails every run, not only a releasing one.
     const tested = requested === undefined ? undefined : yield* lift(() => parseTestedVersions(requested));
     yield* assertCheckedCommit(checked, deps);
-    const intent = yield* mainReleaseIntent(checked, deps);
-    if (intent === undefined) return;
-    const recordTested = yield* lift(() => testedForIntent(pkg, intent, tested, deps.log));
-    const recorded = yield* recordRelease(intent, recordTested, adapter, deps);
-    yield* finishRelease(recorded.saved, recorded.release, pkg, deps);
+    const plan = yield* mainReleaseIntent(checked, deps);
+    if (plan.kind === "skip") return plannedSkip(pkg.packageName, checked, plan.reason);
+    const recordTested = yield* lift(() => testedForIntent(pkg, plan.intent, tested, deps.log));
+    const recorded = yield* recordRelease(plan.intent, recordTested, adapter, deps);
+    return yield* finishRelease(recorded.saved, recorded.release, pkg, deps);
   });
 }
 
-/** Finish a prepared record from its saved archive bytes. Does not pack or read branch config. */
+/**
+ * Finish a prepared record from its saved archive bytes. Does not pack or read branch config.
+ * Returns what the call did, reporting the record under the tag it lives under.
+ */
 export function executeRetry(
   pkg: ReleasePackage,
   recordTag: string,
   deps: ReleaseDeps
-): Effect.Effect<void, ReleaseError, Scope.Scope> {
+): Effect.Effect<ReleaseOutcome, ReleaseError, Scope.Scope> {
   return Effect.gen(function* () {
     const tag = decodeRecordTag(recordTag);
     if (tag === undefined) {
@@ -239,7 +273,7 @@ export function executeRetry(
     }
     const bytes = yield* deps.store.download(saved);
     const release = yield* deps.verifyArchive(saved.intent, bytes);
-    yield* finishRelease(saved, release, pkg, deps);
+    return yield* finishRelease(saved, release, pkg, deps);
   });
 }
 
@@ -350,8 +384,8 @@ type ReleaseOperations = {
     adapter: PackAndVerify,
     commit: string,
     options?: CheckedCommitOptions
-  ) => Effect.Effect<void, ReleaseError>;
-  retryRelease: (pkg: ReleasePackage, recordTag: string) => Effect.Effect<void, ReleaseError>;
+  ) => Effect.Effect<ReleaseOutcome, ReleaseError>;
+  retryRelease: (pkg: ReleasePackage, recordTag: string) => Effect.Effect<ReleaseOutcome, ReleaseError>;
 };
 
 /** Builds the operations against an injectable environment; production callers get `releaseEnvironment`. */
@@ -389,7 +423,9 @@ export const checkReleasePr = production.checkReleasePr;
  * or canary release, packs through the adapter, records and verifies the archive under the
  * package's own record tag, then publishes to npm and promotes the channel dist-tag. `tested`
  * names the stable versions the caller's checks tested together; a stable record stores it.
- * Requires `GITHUB_REPOSITORY` and `GH_TOKEN`, read when it runs.
+ * Succeeds with `Published` (the record tag, package, and intent) when this call finished the
+ * release, or `Skipped` with the reason when it published nothing, including a re-run against a
+ * record an earlier call finished. Requires `GITHUB_REPOSITORY` and `GH_TOKEN`, read when it runs.
  */
 export const releaseCheckedCommit = production.releaseCheckedCommit;
 
@@ -398,6 +434,8 @@ export const releaseCheckedCommit = production.releaseCheckedCommit;
  * recorded intent before publishing. The tag is the package's own (`<package>@v<version>`,
  * `<package>@canary-<commit>`) or a legacy `v<version>` or `canary-<commit>` record. Never packs and
  * never reads the Changesets configuration. A missing record fails naming the requested tag; an
- * incomplete one keeps the Merge-job guidance.
+ * incomplete one keeps the Merge-job guidance. Succeeds with `Published` under the tag the record
+ * lives under, legacy or scoped, or `Skipped` when a newer release supersedes the canary or an
+ * earlier call already finished the record.
  */
 export const retryRelease = production.retryRelease;

@@ -113,11 +113,13 @@ when an operation that needs them runs. `resolveReleasePackage` may read `packag
 ```ts
 import {
   checkReleasePr,
+  formatRecordTag,
   parseRecordTag,
   releaseCheckedCommit,
   retryRelease,
   resolveReleasePackage,
   type PackAndVerify,
+  type ReleaseOutcome,
   type TestedVersions,
 } from "@elmeragroup/internal/release";
 ```
@@ -131,8 +133,8 @@ releaseCheckedCommit(
   adapter: PackAndVerify,
   commit: string,
   options?: { tested?: TestedVersions }
-): Effect<void, ReleaseError>
-retryRelease(pkg: ReleasePackage, recordTag: string): Effect<void, ReleaseError>
+): Effect<ReleaseOutcome, ReleaseError>
+retryRelease(pkg: ReleasePackage, recordTag: string): Effect<ReleaseOutcome, ReleaseError>
 ```
 
 `checkReleasePr` does not need GitHub credentials. `releaseCheckedCommit` takes a pack-and-verify
@@ -145,9 +147,35 @@ Each call releases one package. A repository with several public packages calls
 lets the release PR leave some packages unbumped. Records are tagged `<package>@v<version>` and
 `<package>@canary-<full commit SHA>`, and canary numbers are reserved per package. Records made
 before these tags keep `v<version>` and `canary-<full commit SHA>` and stay retryable.
-`parseRecordTag` reads either form, for tools such as release announcements. `tested` records, on a
+`parseRecordTag` reads either form, for tools such as release announcements, and `formatRecordTag`
+writes the scoped form from a `RecordKey` (`{ packageName, channel: "stable", version }` or
+`{ packageName, channel: "canary", commit }`), throwing on a malformed field. `tested` records, on a
 stable record only, the stable versions of sibling packages the caller's checks tested together,
 such as `{ "@elmeragroup/fuse": "1.2.0", "@elmeragroup/fuse-effect": "0.3.0" }`.
+
+Both publishing operations succeed with a `ReleaseOutcome`. `{ _tag: "Published", packageName, tag,
+intent }` means this call finished the release; `tag` is the record tag as the record lives, legacy
+or scoped. `{ _tag: "Skipped", packageName, reason, ... }` means it published nothing. `reason` is
+`canary-superseded` or `stable-superseded` when a newer published release covers the commit,
+`regressed-base` when the planned base is older than a published or reserved canary, and
+`already-released` when the record is finished and npm already holds its archive.
+`stable-superseded` also covers a published stable at or above the canary's base, with or without
+commit metadata. A skip from planning carries `commit` and `record: undefined`; any other skip
+carries `record`, the tag and intent of the record it read, whose intent names the commit, and a
+superseded record is always a canary.
+
+A caller that announces each `Published` outcome may miss an announcement but does not repeat one
+on public npm. When the engine cannot tell which call did the work, it reports `Skipped`: a
+completion whose GitHub reply was lost fails the call and the next call returns `already-released`,
+and an upload of a finished record whose npm reply was lost returns `already-released`. When a
+GitHub answer leaves out a record's `draft` field, the engine reads the release by id and fails,
+naming the tag, when that answer leaves it out too, so it never guesses and never reports a second
+`Published`. The engine uploads a finished record again when npm does not show its version, and
+only a registry that accepts a second upload of the same version then reports `Published` a second
+time. Public npm refuses that upload, even for an unpublished version
+([npm unpublish policy](https://docs.npmjs.com/policies/unpublish/)). If the first upload is not
+visible yet, the engine finds the same bytes and returns `already-released`; if the version was
+unpublished, the call fails.
 
 ```ts
 type PackAndVerify = {

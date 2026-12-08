@@ -50,6 +50,11 @@ const skips = {
   base: { skip: "regressed-base", reason: "Skipping a commit superseded by a canary on a newer base" },
 } as const;
 
+/** The plan for a recorded canary that `reason` supersedes; the canary's intent is spelled out. */
+function superseded(reason: "canary-superseded" | "stable-superseded", version: string) {
+  return { kind: "superseded", reason, canary: { channel: "canary", version, commit } };
+}
+
 function publicationPlan(release: VerifiedRelease, published: Registry, ancestry = isAncestor) {
   return planPublication(release, published, ancestry);
 }
@@ -114,7 +119,7 @@ describe("fresh canary decision", () => {
     published.versions.set("0.2.0-canary.12", { commit: newerCommit, integrity: "newer" });
     published.versions.set("0.2.0-canary.14", { commit: newerCommit, integrity: "also-newer" });
     expect(decision({ registry: published })).toEqual(skips.canary);
-    expect(publicationPlan(canary, published)).toEqual({ kind: "superseded" });
+    expect(publicationPlan(canary, published)).toEqual(superseded("canary-superseded", "0.2.0-canary.11"));
   });
 });
 
@@ -122,13 +127,13 @@ describe("recorded canary retry", () => {
   it("skips once a published stable is greater than or equal to the recorded canary base", () => {
     const covers = registry();
     covers.versions.set("0.2.0", { integrity: "stable" });
-    expect(publicationPlan(canary, covers)).toEqual({ kind: "superseded" });
+    expect(publicationPlan(canary, covers)).toEqual(superseded("stable-superseded", "0.2.0-canary.11"));
     const older = registry();
     older.versions.set("0.1.9", { integrity: "stable" });
     expect(publicationPlan(canary, older).kind).not.toBe("superseded");
     const later = registry();
     later.versions.set("0.2.1", { integrity: "stable" });
-    expect(publicationPlan(canary, later)).toEqual({ kind: "superseded" });
+    expect(publicationPlan(canary, later)).toEqual(superseded("stable-superseded", "0.2.0-canary.11"));
     const sibling = registry();
     sibling.versions.set("0.1.9", { integrity: "stable" });
     sibling.versions.set("0.2.0-canary.12", { integrity: "canary" });
@@ -138,7 +143,7 @@ describe("recorded canary retry", () => {
   it("uses the published version for this commit when checking ancestry on retry", () => {
     const published = registry();
     published.versions.set("0.2.0-canary.12", { commit: newerCommit, integrity: "newer" });
-    expect(publicationPlan(canary, published)).toEqual({ kind: "superseded" });
+    expect(publicationPlan(canary, published)).toEqual(superseded("canary-superseded", "0.2.0-canary.11"));
     expect(publicationPlan(verifiedRelease("0.2.0-canary.12", newerCommit, "newer"), published)).toEqual({
       kind: "publish",
       upload: false,
@@ -149,12 +154,6 @@ describe("recorded canary retry", () => {
 
 describe("descendant stable supersession", () => {
   const recorded: VerifiedRelease = verifiedRelease("0.3.0-canary.0");
-
-  it("supersedes when a lower stable is from a descendant commit and the canary is absent", () => {
-    const published = registry();
-    published.versions.set("0.2.0", { commit: newerCommit, integrity: "stable" });
-    expect(publicationPlan(recorded, published)).toEqual({ kind: "superseded" });
-  });
 
   it("keeps a pending matching canary without uploading or promoting", () => {
     const published = registry();
@@ -186,10 +185,12 @@ describe("descendant stable supersession", () => {
     });
   });
 
-  it("supersedes fresh cuts and recorded retries from an ancestor of a published stable", () => {
+  it("supersedes fresh cuts and absent recorded retries from an ancestor of a lower published stable", () => {
     const published = registry();
     published.versions.set("0.2.0", { commit: newerCommit, integrity: "stable" });
-    expect(planPublication(recorded, published, isAncestor)).toEqual({ kind: "superseded" });
+    expect(planPublication(recorded, published, isAncestor)).toEqual(
+      superseded("stable-superseded", "0.3.0-canary.0")
+    );
     expect(decision({ current: "0.2.0", plannedBase: "0.3.0", registry: published })).toEqual(skips.stable);
     expect(
       decision({ commit: newerCommit, current: "0.2.0", plannedBase: "0.3.0", registry: published })
@@ -203,18 +204,6 @@ describe("publication plan", () => {
     published.versions.set("0.2.0", { commit: newerCommit, integrity: "newer" });
     published.tags.set("latest", "0.2.0");
     expect(publicationPlan(stable, published)).toEqual({ kind: "publish", upload: true, promote: false });
-  });
-
-  it("does not upload a new canary once its stable base has shipped", () => {
-    const published = registry();
-    published.versions.set("0.2.0", { commit: newerCommit, integrity: "stable" });
-    expect(publicationPlan(canary, published)).toEqual({ kind: "superseded" });
-  });
-
-  it("does not upload a new canary superseded by a later published canary commit", () => {
-    const published = registry();
-    published.versions.set("0.2.0-canary.12", { commit: newerCommit, integrity: "newer" });
-    expect(publicationPlan(canary, published)).toEqual({ kind: "superseded" });
   });
 
   it("uploads and advances when the canary still owns the channel", () => {
@@ -345,12 +334,6 @@ describe("promotion decision", () => {
         promote: false,
       });
     }
-  });
-
-  it("does not promote a canary that is superseded and absent from npm", () => {
-    const published = registry();
-    published.versions.set("0.2.0-canary.12", { commit: newerCommit, integrity: "newer" });
-    expect(planPublication(canary, published, isAncestor)).toEqual({ kind: "superseded" });
   });
 
   it("does not promote a stable that already owns latest", () => {
