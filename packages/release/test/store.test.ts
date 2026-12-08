@@ -5,63 +5,34 @@ import { describe, expect, it } from "vitest";
 import type { ReleaseError } from "../src/errors.ts";
 import { createGitHubClient, releaseAssetId, releaseId } from "../src/github.ts";
 import type { ReleaseIntent } from "../src/intent.ts";
-import { decodeRecordTag } from "../src/record-tag.ts";
-import type { RecordTag } from "../src/record-tag.ts";
 import { createReleaseStore } from "../src/store.ts";
-import type { ReleaseStore, SavedRelease } from "../src/store.ts";
+import type { SavedRelease } from "../src/store.ts";
 import { assertStableReleaseVersion } from "../src/version.ts";
 import { fakeGitHub, starterArchive, uploadedArchive } from "./lib/fake-github.ts";
 import type { FakeRelease } from "./lib/fake-github.ts";
 import { commit, commitSha, newerCommit, releaseIntent } from "./lib/release-fixtures.ts";
+import {
+  archive,
+  found,
+  fuse,
+  legacyStable,
+  mutations,
+  refs,
+  release,
+  run,
+  tag,
+  unmarkedBody,
+} from "./lib/store-fixtures.ts";
 
-const fuse = "@acme/fuse";
 const effect = "@acme/fuse-effect";
 const stable: ReleaseIntent = releaseIntent("0.2.0");
 const stableVersion = assertStableReleaseVersion("0.2.0");
-const archive = new Uint8Array([4, 5, 6]);
-
-/** A schema-1 body as engines before scoped records wrote it, without the owner marker. */
-function unmarkedBody(version: string, target: string = commit): string {
-  const channel = version.includes("-canary.") ? "canary" : "stable";
-  return `{"schema":1,"channel":"${channel}","version":"${version}","commit":"${target}"}`;
-}
 
 /** A schema-2 body as this engine writes it. */
 function scopedBody(packageName: string, version: string, target: string = commit): string {
   const channel = version.includes("-canary.") ? "canary" : "stable";
   return `{"schema":2,"owner":"elmera-release","package":"${packageName}","channel":"${channel}","version":"${version}","commit":"${target}"}`;
 }
-
-function release(id: number, tag: string, fields: Partial<FakeRelease> = {}): FakeRelease {
-  return { id, tag_name: tag, name: null, body: "", draft: true, assets: [], ...fields };
-}
-
-/** A legacy stable `v0.2.0` record of `fuse`, titled as the store has always titled records. */
-function legacyStable(fields: Partial<FakeRelease> = {}): FakeRelease {
-  return release(1, "v0.2.0", { name: `${fuse} 0.2.0`, body: unmarkedBody("0.2.0"), ...fields });
-}
-
-function tag(text: string): RecordTag {
-  const parsed = decodeRecordTag(text);
-  if (parsed === undefined) throw new Error(`${text} is not a record tag`);
-  return parsed;
-}
-
-function run<A>(effect: Effect.Effect<A, ReleaseError>): Promise<A> {
-  return Effect.runPromise(effect);
-}
-
-async function found(store: ReleaseStore, text: string): Promise<SavedRelease> {
-  const saved = await run(store.findByTag(tag(text)));
-  if (saved === undefined) throw new Error(`No saved release for ${text}`);
-  return saved;
-}
-
-function mutations(requests: readonly string[]): string[] {
-  return requests.filter((request) => !request.startsWith("GET "));
-}
-
-const refs = { "v0.2.0": commit };
 
 /** The fixed recovery steps for a blocking release that is published or holds uploaded assets. */
 const compareWithNpm =
@@ -109,6 +80,7 @@ describe("durable GitHub release records", () => {
       packageName: fuse,
       intent: stable,
       tested: undefined,
+      status: "draft",
       asset: { state: "uploaded", id: releaseAssetId(2) },
     });
     await expect(run(store.upload(saved, archive))).rejects.toThrow("cannot be replaced");
@@ -130,6 +102,7 @@ describe("durable GitHub release records", () => {
       packageName: fuse,
       intent: stable,
       tested: undefined,
+      status: "draft",
       asset: { state: "missing" },
     };
     await expect(run(store.download(missing))).rejects.toThrow("original Merge job");
@@ -192,17 +165,6 @@ describe("durable GitHub release records", () => {
         reasons[index]
       );
     }
-  });
-
-  it("refuses to publish a record whose archive was never uploaded", async () => {
-    const github = fakeGitHub({ releases: [legacyStable({ assets: [uploadedArchive(2, archive)] })], refs });
-    const store = github.store(fuse);
-    const saved = await found(store, "v0.2.0");
-    await expect(run(store.complete({ ...saved, asset: { state: "missing" } }))).rejects.toThrow(
-      "without its verified archive"
-    );
-    await run(store.complete(saved));
-    expect(github.release("v0.2.0")?.draft).toBe(false);
   });
 
   it("includes unfinished canary reservations in canary numbering", async () => {

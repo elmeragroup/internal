@@ -21,6 +21,7 @@ import { releaseAssetId, releaseId } from "../src/github.ts";
 import type { ReleaseEnvironment } from "../src/github.ts";
 import type { CommitSha, ReleaseIntent, VerifiedRelease } from "../src/intent.ts";
 import type { Registry } from "../src/npm.ts";
+import type { ReleaseOutcome } from "../src/outcome.ts";
 import type { CommitAncestry } from "../src/policy.ts";
 import type { RecordLookup } from "../src/record-tag.ts";
 import type { ReleaseStore, SavedRelease } from "../src/store.ts";
@@ -72,8 +73,13 @@ function logicalKey(lookup: RecordLookup): string {
   return lookup.channel === "stable" ? `stable:${lookup.version}` : `canary:${lookup.commit}`;
 }
 
-/** A record of `pkg` under its scoped tag, as the harness store holds it. */
-function savedRecord(id: number, intent: ReleaseIntent, asset: SavedRelease["asset"]): SavedRelease {
+/** A record of `pkg` under its scoped tag, as the harness store holds it; a draft unless stated. */
+function savedRecord(
+  id: number,
+  intent: ReleaseIntent,
+  asset: SavedRelease["asset"],
+  status: SavedRelease["status"] = "draft"
+): SavedRelease {
   const tag =
     intent.channel === "stable"
       ? ({
@@ -88,7 +94,7 @@ function savedRecord(id: number, intent: ReleaseIntent, asset: SavedRelease["ass
           channel: "canary",
           commit: intent.commit,
         } as const);
-  return { id: releaseId(id), tag, packageName: pkg.packageName, intent, tested: undefined, asset };
+  return { id: releaseId(id), tag, packageName: pkg.packageName, intent, tested: undefined, status, asset };
 }
 
 /**
@@ -216,7 +222,7 @@ function runMain(
   deps: CheckedCommitDeps,
   adapter: PackAndVerify,
   tested?: TestedVersions
-): Promise<void> {
+): Promise<ReleaseOutcome> {
   return Effect.runPromise(
     executeCheckedCommit(pkg, adapter, target, deps, tested === undefined ? {} : { tested }).pipe(
       Effect.scoped
@@ -224,7 +230,7 @@ function runMain(
   );
 }
 
-function runRetry(tag: string, deps: ReleaseDeps): Promise<void> {
+function runRetry(tag: string, deps: ReleaseDeps): Promise<ReleaseOutcome> {
   return Effect.runPromise(executeRetry(pkg, tag, deps).pipe(Effect.scoped));
 }
 
@@ -255,7 +261,12 @@ describe("main release preconditions", () => {
 describe("main release plan execution", () => {
   it("records, uploads, publishes, and promotes a stable release", async () => {
     const { deps, adapter, outcome } = harness({ line: stableLine });
-    await runMain(commit, deps, adapter);
+    await expect(runMain(commit, deps, adapter)).resolves.toEqual({
+      _tag: "Published",
+      packageName: "@acme/app",
+      tag: "@acme/app@v0.2.0",
+      intent: { channel: "stable", version: "0.2.0", commit },
+    });
     expect(outcome.created).toEqual([{ channel: "stable", version: "0.2.0", commit }]);
     expect(outcome.uploaded).toEqual([packedArchive]);
     expect(outcome.published).toEqual(["0.2.0"]);
@@ -288,43 +299,36 @@ describe("main release plan execution", () => {
     expect(outcome.completed).toEqual([4]);
   });
 
-  it("skips a commit superseded by a published canary", async () => {
+  it.each([
+    [
+      "canary-superseded",
+      ["0.2.0-canary.12", { commit: newerCommit, integrity: "newer" }],
+      "Skipping a commit superseded by a published canary",
+    ],
+    [
+      "stable-superseded",
+      ["0.2.0", { commit: newerCommit, integrity: "stable" }],
+      "Skipping a commit superseded by a stable release",
+    ],
+    [
+      "regressed-base",
+      ["0.3.0-canary.0", { integrity: "published" }],
+      "Skipping a commit superseded by a canary on a newer base",
+    ],
+  ] as const)("skips a planned canary as %s", async (reason, [version, published], sentence) => {
     const { deps, adapter, outcome } = harness({
-      registry: {
-        versions: new Map([["0.2.0-canary.12", { commit: newerCommit, integrity: "newer" }]]),
-        tags: new Map(),
-      },
+      registry: { versions: new Map([[version, published]]), tags: new Map() },
     });
-    await runMain(commit, deps, adapter);
+    await expect(runMain(commit, deps, adapter)).resolves.toEqual({
+      _tag: "Skipped",
+      packageName: "@acme/app",
+      commit,
+      reason,
+      record: undefined,
+    });
     expect(outcome.created).toEqual([]);
     expect(outcome.published).toEqual([]);
-    expect(outcome.logs).toContain("Skipping a commit superseded by a published canary");
-  });
-
-  it("skips a commit superseded by a stable release", async () => {
-    const { deps, adapter, outcome } = harness({
-      registry: {
-        versions: new Map([["0.2.0", { commit: newerCommit, integrity: "stable" }]]),
-        tags: new Map(),
-      },
-    });
-    await runMain(commit, deps, adapter);
-    expect(outcome.created).toEqual([]);
-    expect(outcome.published).toEqual([]);
-    expect(outcome.logs).toContain("Skipping a commit superseded by a stable release");
-  });
-
-  it("skips a planned base older than a canary on a newer base", async () => {
-    const { deps, adapter, outcome } = harness({
-      registry: {
-        versions: new Map([["0.3.0-canary.0", { integrity: "published" }]]),
-        tags: new Map(),
-      },
-    });
-    await runMain(commit, deps, adapter);
-    expect(outcome.created).toEqual([]);
-    expect(outcome.published).toEqual([]);
-    expect(outcome.logs).toContain("Skipping a commit superseded by a canary on a newer base");
+    expect(outcome.logs).toContain(sentence);
   });
 
   it("numbers after reserved canary versions", async () => {
@@ -417,21 +421,113 @@ describe("retry and finish", () => {
     expect(outcome.completed).toEqual([4]);
   });
 
-  it("does not complete a superseded canary", async () => {
-    const intent = releaseIntent("0.2.0-canary.11");
+  it.each([
+    ["canary-superseded", "0.2.0-canary.12"],
+    ["stable-superseded", "0.2.0"],
+  ] as const)(
+    "does not complete a recorded canary that npm never received once it is %s",
+    async (reason, newer) => {
+      const intent = releaseIntent("0.2.0-canary.11");
+      const { deps, outcome } = harness({
+        seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) })],
+        registry: {
+          versions: new Map([[newer, { commit: newerCommit, integrity: "newer" }]]),
+          tags: new Map(),
+        },
+      });
+      await expect(runRetry(`@acme/app@canary-${commit}`, deps)).resolves.toEqual({
+        _tag: "Skipped",
+        packageName: "@acme/app",
+        reason,
+        record: {
+          tag: `@acme/app@canary-${commit}`,
+          intent: { channel: "canary", version: "0.2.0-canary.11", commit },
+        },
+      });
+      expect(outcome.published).toEqual([]);
+      expect(outcome.completed).toEqual([]);
+      expect(outcome.logs).toContain(
+        "Skipping superseded canary 0.2.0-canary.11; its release record remains reserved"
+      );
+    }
+  );
+
+  it("reports a draft record whose version npm already holds as published and completes it", async () => {
+    const intent = releaseIntent("0.2.0");
     const { deps, outcome } = harness({
       seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) })],
       registry: {
-        versions: new Map([["0.2.0-canary.12", { commit: newerCommit, integrity: "newer" }]]),
-        tags: new Map(),
+        versions: new Map([["0.2.0", { commit, integrity: "sha512-test" }]]),
+        tags: new Map([["latest", "0.2.0"]]),
       },
     });
-    await runRetry(`@acme/app@canary-${commit}`, deps);
+    await expect(runRetry("@acme/app@v0.2.0", deps)).resolves.toEqual({
+      _tag: "Published",
+      packageName: "@acme/app",
+      tag: "@acme/app@v0.2.0",
+      intent: { channel: "stable", version: "0.2.0", commit },
+    });
     expect(outcome.published).toEqual([]);
+    expect(outcome.completed).toEqual([4]);
+  });
+
+  it.each([
+    [
+      "completed",
+      {
+        _tag: "Skipped",
+        packageName: "@acme/app",
+        reason: "already-released",
+        record: { tag: "@acme/app@v0.2.0", intent: { channel: "stable", version: "0.2.0", commit } },
+      },
+      [],
+    ],
+    [
+      "draft",
+      {
+        _tag: "Published",
+        packageName: "@acme/app",
+        tag: "@acme/app@v0.2.0",
+        intent: { channel: "stable", version: "0.2.0", commit },
+      },
+      [4],
+    ],
+  ] as const)(
+    "counts a rejected upload of a version npm then shows as already on npm for a %s record",
+    async (status, expected, completed) => {
+      const intent = releaseIntent("0.2.0");
+      const { deps, outcome, registry } = harness({
+        seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) }, status)],
+      });
+      // The first registry read missed a version an earlier run uploaded, so npm refuses the upload.
+      deps.npm.publish = () =>
+        Effect.suspend(() => {
+          registry.versions.set("0.2.0", { commit, integrity: "sha512-test" });
+          return Effect.fail(
+            new ReleaseError({
+              message:
+                "npm failed with status 1: npm error 403 You cannot publish over the previously published versions: 0.2.0.",
+            })
+          );
+        });
+      await expect(runRetry("@acme/app@v0.2.0", deps)).resolves.toEqual(expected);
+      expect(outcome.completed).toEqual(completed);
+    }
+  );
+
+  it("publishes a finished record whose version npm lacks without completing it again", async () => {
+    const intent = releaseIntent("0.2.0");
+    const { deps, outcome } = harness({
+      seed: [savedRecord(4, intent, { state: "uploaded", id: releaseAssetId(2) }, "completed")],
+    });
+    await expect(runRetry("@acme/app@v0.2.0", deps)).resolves.toEqual({
+      _tag: "Published",
+      packageName: "@acme/app",
+      tag: "@acme/app@v0.2.0",
+      intent: { channel: "stable", version: "0.2.0", commit },
+    });
+    expect(outcome.published).toEqual(["0.2.0"]);
     expect(outcome.completed).toEqual([]);
-    expect(outcome.logs).toContain(
-      "Skipping superseded canary 0.2.0-canary.11; its draft record remains reserved"
-    );
   });
 
   it.each(["release-0.2.0", "@acme/app@0.2.0", "a@b@v0.2.0", "v0.2.0-canary.0"])(

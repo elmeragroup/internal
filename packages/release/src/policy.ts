@@ -14,11 +14,19 @@ import type { CanaryVersion, StableVersion } from "./version.ts";
 /** Whether `ancestor` is an ancestor of `descendant` in the release checkout. */
 export type CommitAncestry = (ancestor: CommitSha, descendant: CommitSha) => boolean;
 
-/** Whether a commit still owns its canary channel, or which published release already covers it. */
-type CanarySupersession = "owned" | "canary-superseded" | "stable-superseded";
+/** Which published release already covers a commit: a descendant canary, or a stable. */
+export type Supersession = "canary-superseded" | "stable-superseded";
 
-/** What publication should do with a verified release against one registry read. */
-type PublicationPlan = { kind: "superseded" } | { kind: "publish"; upload: boolean; promote: boolean };
+/** Whether a commit still owns its canary channel, or which published release already covers it. */
+type CanarySupersession = "owned" | Supersession;
+
+/**
+ * What publication should do with a verified release against one registry read. Only a canary is
+ * ever superseded, so that plan carries the canary's intent.
+ */
+type PublicationPlan =
+  | { kind: "superseded"; reason: Supersession; canary: CanaryIntent }
+  | { kind: "publish"; upload: boolean; promote: boolean };
 
 const conflictingCanaryVersion =
   "Commit already has a different canary version or its durable release record is missing";
@@ -106,7 +114,7 @@ function canarySupersession(
 }
 
 /** Why a checked commit does not cut a canary. Each kind renders one log sentence. */
-type CanarySkip = Exclude<CanarySupersession, "owned"> | "regressed-base";
+export type CanarySkip = Supersession | "regressed-base";
 
 /** The Canary decision: the version to cut, or the skip and its sentence. */
 type CanaryDecision = { cut: CanaryVersion } | { skip: CanarySkip; reason: string };
@@ -214,7 +222,8 @@ function canaryTakesTag(release: CanaryIntent, registry: Registry): boolean {
 
 /**
  * Decides what `release` needs against the registry: upload a missing archive, promote a dist-tag,
- * both, or nothing because a newer release supersedes it. A same-version identity mismatch throws.
+ * both, or nothing because a newer release supersedes it, naming which kind of release does. A
+ * same-version identity mismatch throws.
  */
 export function planPublication(
   release: VerifiedRelease,
@@ -225,16 +234,21 @@ export function planPublication(
   if (release.channel === "stable") {
     return { kind: "publish", upload: !published, promote: stableTakesLatest(release, registry) };
   }
-  const ownsChannel =
-    canarySupersession(
-      release.commit,
-      parseCanaryVersion(release.version).base,
-      registry,
-      isAncestor,
-      release.version
-    ) === "owned";
-  if (!ownsChannel) {
-    return published ? { kind: "publish", upload: false, promote: false } : { kind: "superseded" };
+  const status = canarySupersession(
+    release.commit,
+    parseCanaryVersion(release.version).base,
+    registry,
+    isAncestor,
+    release.version
+  );
+  if (status !== "owned") {
+    return published
+      ? { kind: "publish", upload: false, promote: false }
+      : {
+          kind: "superseded",
+          reason: status,
+          canary: { channel: "canary", version: release.version, commit: release.commit },
+        };
   }
   return { kind: "publish", upload: !published, promote: canaryTakesTag(release, registry) };
 }

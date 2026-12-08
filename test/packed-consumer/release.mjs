@@ -73,6 +73,18 @@ assert.deepEqual(release.parseRecordTag(`canary-${sha}`), {
   commit: sha,
 });
 assert.equal(release.parseRecordTag("a@b@v1.0.0"), undefined);
+assert.equal(
+  release.formatRecordTag({ packageName: "@acme/app-effect", channel: "stable", version: "0.3.0" }),
+  "@acme/app-effect@v0.3.0"
+);
+assert.equal(
+  release.formatRecordTag({ packageName: "@acme/app", channel: "canary", commit: sha }),
+  `@acme/app@canary-${sha}`
+);
+assert.throws(
+  () => release.formatRecordTag({ packageName: "a@b", channel: "stable", version: "1.0.0" }),
+  /Record tag package name a@b is not a lowercase npm package name/
+);
 
 const internalRequire = createRequire(import.meta.resolve("@elmeragroup/internal"));
 // SAFETY: resolve Effect from the installed umbrella to run bundled operations.

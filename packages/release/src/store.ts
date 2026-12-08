@@ -15,8 +15,8 @@ import {
 import type { RecordEntry, ReleaseCatalog } from "./catalog.ts";
 import { liftPromise } from "./errors.ts";
 import type { ReleaseError } from "./errors.ts";
-import { GitHubRelease, GitHubReleaseAsset, GitHubTagRef } from "./github.ts";
-import type { GitHubClient, ReleaseId } from "./github.ts";
+import { GitHubRelease, GitHubReleaseAsset, GitHubTagRef, releaseId } from "./github.ts";
+import type { GitHubClient, ReleaseAssetId, ReleaseId } from "./github.ts";
 import type { ReleaseIntent } from "./intent.ts";
 import { formatRecordTag, recordTagText } from "./record-tag.ts";
 import type { RecordLookup, RecordTag } from "./record-tag.ts";
@@ -26,10 +26,14 @@ import { sameTestedVersions } from "./tested-versions.ts";
 import type { TestedVersions } from "./tested-versions.ts";
 import type { CanaryVersion } from "./version.ts";
 
+/** Whether GitHub reports a record as a draft or as published (`completed`). */
+type RecordStatus = "draft" | "completed";
+
 /**
  * A durable GitHub release record: its release identity, the tag it actually lives under, the
  * package it is attributed to (`undefined` for a legacy record whose title does not name one), its
- * parsed intent, the tested versions a stable schema-2 record carries, and its archive asset state.
+ * parsed intent, the tested versions a stable schema-2 record carries, whether it is still a draft
+ * or already published (`completed`), and its archive asset state.
  */
 export type SavedRelease = {
   readonly id: ReleaseId;
@@ -37,8 +41,15 @@ export type SavedRelease = {
   readonly packageName: string | undefined;
   readonly intent: ReleaseIntent;
   readonly tested: TestedVersions | undefined;
+  readonly status: RecordStatus;
   readonly asset: ReleaseAsset;
 };
+
+/**
+ * A record as one GitHub answer reports it. An answer may leave out `draft`, which leaves the
+ * status `unknown`; the store reads the release by id before it returns such a record.
+ */
+export type ListedRelease = Omit<SavedRelease, "status"> & { readonly status: RecordStatus | "unknown" };
 
 /**
  * Record-store port for one package.
@@ -57,7 +68,10 @@ export type SavedRelease = {
  *   and a schema-2 draft. It never probes, moves, or creates a legacy tag.
  * - `upload` repairs an interrupted preparation after re-reading the whole record, but never
  *   replaces a recorded archive; `download` refuses an incomplete record; `complete` publishes the
- *   draft release.
+ *   draft release and updates the cached record, and the engine calls it only on a record whose
+ *   `status` is `draft`. A record is `completed` only when GitHub reports `draft: false`. When a
+ *   listing leaves out `draft`, the store reads the release by id, and fails, naming the tag, when
+ *   that answer leaves it out too.
  * - `reservedCanaryVersions` lists this package's canary reservations of both tag generations.
  */
 export type ReleaseStore = {
@@ -82,6 +96,49 @@ function assertSameIntent(saved: ReleaseIntent, intended: ReleaseIntent): void {
     throw new Error("Release intent differs from the saved release");
 }
 
+/** `entry`'s record with the status GitHub reported; throws, naming the tag, when it is unknown. */
+function reportedRecord(entry: RecordEntry): SavedRelease {
+  const { status } = entry.release;
+  if (status === "unknown") {
+    throw new Error(
+      `GitHub does not report whether release record ${recordTagText(entry.tag)} is a draft; retry the recorded release`
+    );
+  }
+  return { ...entry.release, status };
+}
+
+/**
+ * The completed record GitHub reports for `selected` in `value`: the same release under the same
+ * tag, holding the same record and the verified archive `archive`. Returns `undefined` unless
+ * `value` says `draft: false`. Throws, naming both tags, when the release moved to another tag, so
+ * no outcome reports a tag the record lost, and throws when the archive is gone, so no outcome
+ * reports a record the next retry would refuse as incomplete.
+ */
+function completedRecord(
+  selected: SavedRelease,
+  archive: ReleaseAssetId,
+  value: GitHubRelease
+): RecordEntry | undefined {
+  const tag = recordTagText(selected.tag);
+  if (releaseId(value.id) !== selected.id || value.tag_name !== tag) {
+    throw new Error(
+      `Release record ${tag} is now GitHub release ${String(value.id)} tagged ${value.tag_name}; it was completed but is not reported as released`
+    );
+  }
+  if (value.draft !== false) return undefined;
+  const entry = recordFromResponse(value);
+  if (!sameRecord(entry.release, selected)) {
+    throw new Error(`Release record ${tag} changed while it was completed`);
+  }
+  const { asset } = entry.release;
+  if (asset.state !== "uploaded" || asset.id !== archive) {
+    throw new Error(
+      `GitHub reports release record ${tag} as published without its verified archive (asset ${String(archive)})`
+    );
+  }
+  return entry;
+}
+
 /**
  * Builds the GitHub release store for one package. The first read lists every release page once and
  * caches the catalog for the life of the store, so later reads and writes see one consistent view.
@@ -100,7 +157,7 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     return object.sha;
   }
 
-  async function assertTagMatchesCommit(saved: SavedRelease): Promise<void> {
+  async function assertTagMatchesCommit(saved: ListedRelease): Promise<void> {
     const tag = recordTagText(saved.tag);
     const sha = await readTagSha(tag);
     if (sha !== saved.intent.commit) throw new Error(`Release tag ${tag} was moved from the release commit`);
@@ -126,8 +183,41 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     return catalog;
   }
 
-  async function remember(entry: RecordEntry): Promise<void> {
-    rememberRecord(await releaseCatalog(), entry);
+  /** Updates the cached catalog in place. Without one, the next read lists GitHub anyway. */
+  function remember(entry: RecordEntry): void {
+    if (catalog !== undefined) rememberRecord(catalog, entry);
+  }
+
+  /** Runs `step`, dropping the cached catalog when it fails, since GitHub may have changed. */
+  async function dropCatalogOnFailure<A>(step: () => Promise<A>): Promise<A> {
+    try {
+      return await step();
+    } catch (error) {
+      catalog = undefined;
+      throw error;
+    }
+  }
+
+  /** The release `selected` came from, as GitHub reports it now, read by its id. */
+  function readRelease(selected: ListedRelease): Promise<GitHubRelease> {
+    return client.jsonFrom(`${root}/releases/${String(selected.id)}`, GitHubRelease, "GitHub release");
+  }
+
+  /**
+   * `entry`'s record with its status. When the answer `entry` came from left out `draft`, the store
+   * reads the release by id and keeps what that answer reports; it never guesses the status.
+   */
+  async function savedRecord(entry: RecordEntry): Promise<SavedRelease> {
+    if (entry.release.status !== "unknown") return reportedRecord(entry);
+    return dropCatalogOnFailure(async () => {
+      const current = recordFromResponse(await readRelease(entry.release));
+      if (!sameRecord(current.release, entry.release)) {
+        throw new Error(`Release record ${recordTagText(entry.tag)} changed while its status was read`);
+      }
+      const saved = reportedRecord(current);
+      remember(current);
+      return saved;
+    });
   }
 
   async function findByTag(requested: RecordTag): Promise<SavedRelease | undefined> {
@@ -136,14 +226,16 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     }
     // Listing with push access includes drafts, unlike the published-release-by-tag endpoint.
     const found = findExactRecord(await releaseCatalog(), packageName, requested);
-    if (found !== undefined) await assertTagMatchesCommit(found.release);
-    return found?.release;
+    if (found === undefined) return undefined;
+    await assertTagMatchesCommit(found.release);
+    return savedRecord(found);
   }
 
   async function findRecord(lookup: RecordLookup): Promise<SavedRelease | undefined> {
     const found = findLogicalRecord(await releaseCatalog(), packageName, lookup);
-    if (found !== undefined) await assertTagMatchesCommit(found.release);
-    return found?.release;
+    if (found === undefined) return undefined;
+    await assertTagMatchesCommit(found.release);
+    return savedRecord(found);
   }
 
   /**
@@ -153,11 +245,7 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
    * dropped, so the next read lists GitHub again rather than holding the old and the new tag.
    */
   async function refreshSelected(selected: SavedRelease): Promise<RecordEntry> {
-    const value = await client.jsonFrom(
-      `${root}/releases/${String(selected.id)}`,
-      GitHubRelease,
-      "GitHub release"
-    );
+    const value = await readRelease(selected);
     let current: RecordEntry;
     try {
       current = recordFromResponse(value);
@@ -171,7 +259,7 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
       throw error;
     }
     await assertTagMatchesCommit(current.release);
-    await remember(current);
+    remember(current);
     return current;
   }
 
@@ -228,8 +316,8 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
       catalog = undefined;
       throw error;
     }
-    await remember(createdEntry);
-    return createdEntry.release;
+    remember(createdEntry);
+    return savedRecord(createdEntry);
   }
 
   async function upload(release: SavedRelease, bytes: Uint8Array): Promise<SavedRelease> {
@@ -249,8 +337,8 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
       "uploaded asset"
     );
     const uploaded = withUploadedArchive(refreshed, classifyReleaseAsset(false, uploadedAsset));
-    await remember(uploaded);
-    return uploaded.release;
+    remember(uploaded);
+    return savedRecord(uploaded);
   }
 
   async function download(release: SavedRelease): Promise<Uint8Array> {
@@ -264,17 +352,36 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
     return new Uint8Array(await response.arrayBuffer());
   }
 
+  /**
+   * Publishes the draft and confirms it. The cached catalog is kept through confirmation and learns
+   * the completed record in place, so a confirmed completion never depends on listing again. Any
+   * failed request, undecodable answer, or failed check drops the cache, since GitHub may have
+   * published the release anyway.
+   */
   async function complete(release: SavedRelease): Promise<void> {
     if (release.asset.state !== "uploaded")
       throw new Error("A release record cannot be published without its verified archive");
-    await client.json(
-      await request(`${root}/releases/${String(release.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ draft: false, make_latest: "false" }),
-      }),
-      GitHubRelease,
-      "GitHub release"
-    );
+    const archive = release.asset.id;
+    await dropCatalogOnFailure(async () => {
+      const patched = await client.json(
+        await request(`${root}/releases/${String(release.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ draft: false, make_latest: "false" }),
+        }),
+        GitHubRelease,
+        "GitHub release"
+      );
+      // An answer without `draft: false` does not say the release is published: read it again.
+      const completed =
+        completedRecord(release, archive, patched) ??
+        completedRecord(release, archive, await readRelease(release));
+      if (completed === undefined) {
+        throw new Error(
+          `GitHub does not report release record ${recordTagText(release.tag)} as published after completing it; retry the recorded release`
+        );
+      }
+      remember(completed);
+    });
   }
 
   async function reservedCanaryVersions(): Promise<readonly CanaryVersion[]> {

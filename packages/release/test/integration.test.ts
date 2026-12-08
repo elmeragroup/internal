@@ -120,7 +120,13 @@ writeFileSync(file, JSON.stringify({ releases: [] }));
       let patchedRelease = false;
       let createdTag: { ref: string; sha: string } | undefined;
       let draft:
-        | { tag_name: string; id: number; draft: boolean; body: string; assets: readonly never[] }
+        | {
+            tag_name: string;
+            id: number;
+            draft: boolean;
+            body: string;
+            assets: readonly { id: number; name: string; state: string; size: number }[];
+          }
         | undefined;
       let verifiedRelease: VerifiedRelease | undefined;
       let publishedVersion: { version: string; integrity: string; commit: string } | undefined;
@@ -174,13 +180,12 @@ writeFileSync(file, JSON.stringify({ releases: [] }));
         }
         if (method === "POST" && href === `${githubUploads}/releases/1/assets?name=release.tgz`) {
           if (!(init.body instanceof Blob)) throw new Error("expected the archive as a Blob body");
+          if (draft === undefined) throw new Error("expected a created draft");
           uploadedArchive = new Uint8Array(await init.body.arrayBuffer());
-          return jsonResponse({
-            id: 1,
-            name: "release.tgz",
-            state: "uploaded",
-            size: uploadedArchive.length,
-          });
+          const asset = { id: 1, name: "release.tgz", state: "uploaded", size: uploadedArchive.length };
+          // GitHub lists the uploaded asset on the release from now on, as its PATCH answer shows.
+          draft = { ...draft, assets: [asset] };
+          return jsonResponse(asset);
         }
         if (method === "GET" && href === `${githubApi}/releases/assets/1`) {
           if (uploadedArchive === undefined) throw new Error("expected an uploaded archive");

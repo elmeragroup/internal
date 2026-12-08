@@ -8,6 +8,7 @@ import type { ReleasePackage } from "../src/files.ts";
 import type { ReleaseLine } from "../src/gate.ts";
 import type { VerifiedRelease } from "../src/intent.ts";
 import type { Registry } from "../src/npm.ts";
+import type { ReleaseOutcome } from "../src/outcome.ts";
 import type { CommitAncestry } from "../src/policy.ts";
 import type { TestedVersions } from "../src/tested-versions.ts";
 import { assertStableReleaseVersion } from "../src/version.ts";
@@ -117,7 +118,7 @@ function release(
   line: ReleaseLine,
   base: string,
   tested?: TestedVersions
-): Promise<void> {
+): Promise<ReleaseOutcome> {
   return Effect.runPromise(
     executeCheckedCommit(
       pkg,
@@ -129,7 +130,7 @@ function release(
   );
 }
 
-function retry(target: World, pkg: ReleasePackage, tag: string): Promise<void> {
+function retry(target: World, pkg: ReleasePackage, tag: string): Promise<ReleaseOutcome> {
   return Effect.runPromise(
     executeRetry(pkg, tag, runDeps(target, pkg, canaryLine("0.0.1"), "0.0.2")).pipe(Effect.scoped)
   );
@@ -176,9 +177,25 @@ describe("two packages released from one commit", () => {
         assets: [],
       },
     ]);
-    await release(target, fuse, canaryLine("0.3.0"), "0.4.0");
-    await release(target, fuseEffect, canaryLine("0.3.0"), "0.3.1");
+    const outcomes = [
+      await release(target, fuse, canaryLine("0.3.0"), "0.4.0"),
+      await release(target, fuseEffect, canaryLine("0.3.0"), "0.3.1"),
+    ];
 
+    expect(outcomes).toEqual([
+      {
+        _tag: "Published",
+        packageName: "@acme/fuse",
+        tag: `@acme/fuse@canary-${commit}`,
+        intent: { channel: "canary", version: "0.4.0-canary.3", commit },
+      },
+      {
+        _tag: "Published",
+        packageName: "@acme/fuse-effect",
+        tag: `@acme/fuse-effect@canary-${commit}`,
+        intent: { channel: "canary", version: "0.3.1-canary.0", commit },
+      },
+    ]);
     expect(records(target).slice(2)).toEqual([
       {
         tag: `@acme/fuse@canary-${commit}`,
@@ -210,8 +227,16 @@ describe("two packages released from one commit", () => {
   it("gives two packages bumped to the same stable version their own records and tested versions", async () => {
     const target = world();
     const tested = { "@acme/fuse-effect": "1.2.0", "@acme/fuse": "1.2.0" };
-    await release(target, fuse, stableLine("1.2.0"), "1.2.1", tested);
-    await release(target, fuseEffect, stableLine("1.2.0"), "1.2.1", tested);
+    const outcomes = [
+      await release(target, fuse, stableLine("1.2.0"), "1.2.1", tested),
+      await release(target, fuseEffect, stableLine("1.2.0"), "1.2.1", tested),
+    ];
+
+    const intent = { channel: "stable", version: "1.2.0", commit };
+    expect(outcomes).toEqual([
+      { _tag: "Published", packageName: "@acme/fuse", tag: "@acme/fuse@v1.2.0", intent },
+      { _tag: "Published", packageName: "@acme/fuse-effect", tag: "@acme/fuse-effect@v1.2.0", intent },
+    ]);
 
     const testedBody = `"tested":{"@acme/fuse":"1.2.0","@acme/fuse-effect":"1.2.0"}`;
     expect(records(target)).toEqual([
@@ -317,6 +342,7 @@ describe("retrying records written before records were scoped", () => {
       `{"schema":1,"channel":"stable","version":"0.2.0","commit":"${commit}"}`,
       "@acme/fuse 0.2.0",
       stable,
+      { channel: "stable", version: "0.2.0", commit },
       "latest",
     ],
     [
@@ -324,11 +350,12 @@ describe("retrying records written before records were scoped", () => {
       `{"schema":1,"owner":"elmera-release","channel":"canary","version":"0.2.0-canary.4","commit":"${commit}"}`,
       "@acme/fuse 0.2.0-canary.4",
       canary,
+      { channel: "canary", version: "0.2.0-canary.4", commit },
       "canary",
     ],
   ])(
     "finishes the schema-1 record %s from its recorded archive",
-    async (tag, body, name, intent, distTag) => {
+    async (tag, body, name, intent, released, distTag) => {
       const archive = packFixtureArchive("@acme/fuse", intent);
       const target = world(
         [{ id: 1, tag_name: tag, name, body, draft: true, assets: [uploadedArchive(2, archive)] }],
@@ -336,7 +363,12 @@ describe("retrying records written before records were scoped", () => {
           [tag]: commit,
         }
       );
-      await retry(target, fuse, tag);
+      await expect(retry(target, fuse, tag)).resolves.toEqual({
+        _tag: "Published",
+        packageName: "@acme/fuse",
+        tag,
+        intent: released,
+      });
       expect(published(target)).toEqual({ "@acme/fuse": [intent.version] });
       expect(registryOf(target, fuse).tags.get(distTag)).toBe(intent.version);
       expect(target.github.release(tag)).toMatchObject({ body, draft: false });
@@ -426,5 +458,77 @@ describe("retrying records written before records were scoped", () => {
     expect(published(target)).toEqual({ "@acme/fuse": ["1.2.0"] });
     expect(target.github.release("@acme/fuse@v1.2.0")?.draft).toBe(false);
     expect(target.logs).toEqual([`Released @acme/fuse@1.2.0 from ${commit}. Record: @acme/fuse@v1.2.0`]);
+  });
+});
+
+describe("re-running a finished release", () => {
+  it.each([
+    ["stable", stableLine("1.2.0"), "@acme/fuse@v1.2.0", { channel: "stable", version: "1.2.0", commit }],
+    [
+      "canary",
+      canaryLine("0.3.0"),
+      `@acme/fuse@canary-${commit}`,
+      { channel: "canary", version: "0.3.1-canary.0", commit },
+    ],
+  ])(
+    "reports a re-run and a retry of a finished %s as already released without writing to GitHub",
+    async (_channel, line, tag, intent) => {
+      const target = world();
+      await expect(release(target, fuse, line, "0.3.1")).resolves.toEqual({
+        _tag: "Published",
+        packageName: "@acme/fuse",
+        tag,
+        intent,
+      });
+      const firstRun = target.github.requests.length;
+
+      const alreadyReleased = {
+        _tag: "Skipped",
+        packageName: "@acme/fuse",
+        reason: "already-released",
+        record: { tag, intent },
+      };
+      await expect(release(target, fuse, line, "0.3.1")).resolves.toEqual(alreadyReleased);
+      await expect(retry(target, fuse, tag)).resolves.toEqual(alreadyReleased);
+      // The finished record is read and verified, never patched, tagged, or uploaded again.
+      expect(target.github.requests.slice(firstRun).filter((request) => !request.startsWith("GET "))).toEqual(
+        []
+      );
+      expect(target.github.release(tag)?.draft).toBe(false);
+      expect(published(target)).toEqual({ "@acme/fuse": [intent.version] });
+      expect(target.logs.slice(1)).toEqual([
+        `Record ${tag} was already released; npm holds @acme/fuse@${intent.version}`,
+        `Record ${tag} was already released; npm holds @acme/fuse@${intent.version}`,
+      ]);
+    }
+  );
+
+  it("reports a finished record whose listing leaves out draft as already released without writing to GitHub", async () => {
+    const first = world();
+    const tag = "@acme/fuse@v1.2.0";
+    const intent = { channel: "stable", version: "1.2.0", commit };
+    await expect(release(first, fuse, stableLine("1.2.0"), "0.3.1")).resolves.toMatchObject({
+      _tag: "Published",
+      tag,
+    });
+    // The same repository and npm, now listing its releases without their draft field.
+    const target: World = {
+      ...first,
+      github: fakeGitHub({
+        releases: first.github.releases,
+        refs: Object.fromEntries(first.github.refs),
+        omitDraft: (request) => request.includes("/releases?"),
+      }),
+    };
+
+    const alreadyReleased = {
+      _tag: "Skipped",
+      packageName: "@acme/fuse",
+      reason: "already-released",
+      record: { tag, intent },
+    };
+    await expect(release(target, fuse, stableLine("1.2.0"), "0.3.1")).resolves.toEqual(alreadyReleased);
+    await expect(retry(target, fuse, tag)).resolves.toEqual(alreadyReleased);
+    expect(target.github.requests.filter((request) => !request.startsWith("GET "))).toEqual([]);
   });
 });
