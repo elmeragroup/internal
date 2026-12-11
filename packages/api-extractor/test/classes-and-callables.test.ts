@@ -139,10 +139,12 @@ describe("class and callable review regressions", () => {
     expect(derived.constructSignatures).toHaveLength(1);
     expect(derived.constructSignatures[0]).toEqual({ parameters: [] });
     // Instance properties first (own, then inherited), the getter included;
-    // `add` and the inherited `describe` are instance methods, and the static
-    // `create`/`fromName` follow them.
+    // `add` and the inherited `describe` are instance methods, and the statics
+    // follow them in the compiler's static-side order. TypeScript 7.1's RC sorts
+    // that side by declaration position (microsoft/TypeScript#65093), so the
+    // inherited `fromName`, declared first in the file, precedes `create`.
     expect(derived.properties.map((entry) => entry.name)).toEqual(["units", "size", "name"]);
-    expect(derived.methods.map((entry) => entry.name)).toEqual(["add", "describe", "create", "fromName"]);
+    expect(derived.methods.map((entry) => entry.name)).toEqual(["add", "describe", "fromName", "create"]);
   });
 
   it("inherits public base members through the checker and drops private and protected ones", () => {

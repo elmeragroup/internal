@@ -111,20 +111,23 @@ export const noTestRetry: Rule = {
   create(context) {
     const reported = new Set<ESTree.Node>();
 
-    /** The rerun key a property sets to rerun: a rerun key any alternative of whose value reruns. */
-    const rerunKeyOf = (property: ESTree.ObjectProperty): string | undefined => {
-      const key = propertyKeyName(property);
-      if (key === undefined || !RERUN_KEYS.some((rerun) => rerun === key)) return undefined;
-      return rerunsIn(context, property.value) ? key : undefined;
+    /** Reports a setting of a rerun key once, at its key. */
+    const report = (setting: ESTree.Node, at: ESTree.Node, key: string): void => {
+      if (reported.has(setting)) return;
+      reported.add(setting);
+      context.report({ node: at, messageId: "rerun", data: { key } });
     };
-
-    const check = (property: ESTree.ObjectProperty): void => {
-      const key = rerunKeyOf(property);
-      if (key === undefined || reported.has(property)) return;
-      reported.add(property);
-      context.report({ node: property.key, messageId: "rerun", data: { key } });
-    };
-    if (!isTestFile(context.filename)) return { Property: check };
+    if (!isTestFile(context.filename)) {
+      return {
+        // Every property node: object literal members, and destructuring's binding and assignment
+        // properties, whose `value` is the pattern with its default.
+        Property(node) {
+          const key = propertyKeyName(node);
+          if (key === undefined || !RERUN_KEYS.some((rerun) => rerun === key)) return;
+          if (rerunsIn(context, node.value)) report(node, node.key, key);
+        },
+      };
+    }
     return {
       CallExpression(node) {
         if (!takesRunnerOptions(context, node)) return;
@@ -137,7 +140,7 @@ export const noTestRetry: Rule = {
               if (entry === undefined || entry === "unknown") return undefined;
               return rerunsIn(context, entry.value) ? entry.property : undefined;
             });
-            if (setting !== undefined) check(setting);
+            if (setting !== undefined) report(setting, setting.key, key);
           }
         }
       },

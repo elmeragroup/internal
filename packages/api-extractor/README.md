@@ -58,6 +58,12 @@ guessing. Compiler objects never cross this boundary.
 - `module`: the semantic API model. Preserved type operators carry both the authored operand and
   the checker's resolved key set. Tuple spread elements retain their own generic substitution
   environments, including repeated instantiations of the same donor alias and nested spreads.
+  A class lists its instance members first and its static members after them. Each side lists the
+  members of a merged project interface's `extends` types first, then the compiler checker's
+  members not yet listed; extraction warnings raised while visiting members follow that order.
+  It is deterministic for a given compiler, but the checker's order can change with the pinned
+  compiler: TypeScript 7.1's release candidate orders statics by declaration position, and the
+  inherited instance members of a deeper hierarchy can change places.
 - `warnings`: recoverable losses in the returned model. A warning has a stable `code`, location, and
   code-specific fields; `message` explains what failed, what the extractor did, and what a maintainer
   can do next. Diagnostics from a speculative component-props candidate are published only when the

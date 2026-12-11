@@ -8,10 +8,10 @@
  */
 
 /** The compiler package current evidence is produced with: tsrs, a Rust port of TypeScript 7. */
-export const pinnedTypeScript7Compiler = "tsrs@7.1.0-beta.tsrs5" as const;
+export const pinnedTypeScript7Compiler = "tsrs@7.1.0-rc.2" as const;
 
 /** The microsoft/TypeScript version the pinned compiler ports; its semantics are TypeScript 7.1's. */
-export const pinnedTypeScriptVersion = "7.1.0-beta" as const;
+export const pinnedTypeScriptVersion = "7.1.1-rc" as const;
 
 /**
  * The compiler that recorded evidence before the move to tsrs.

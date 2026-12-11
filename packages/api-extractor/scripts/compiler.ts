@@ -6,9 +6,9 @@ import { typescriptVersion, version } from "tsrs";
 
 /** The compiler identity that evidence records: the tsrs package and the TypeScript it ports. */
 export type CompilerIdentity = {
-  /** The installed compiler package, such as `tsrs@7.1.0-beta.tsrs5`. */
+  /** The installed compiler package, such as `tsrs@7.1.0-rc.2`. */
   readonly compiler: string;
-  /** The microsoft/TypeScript version that compiler ports, such as `7.1.0-beta`. */
+  /** The microsoft/TypeScript version that compiler ports, such as `7.1.1-rc`. */
   readonly typescript: string;
 };
 

@@ -19,7 +19,7 @@ export type PropertyEntry = {
   readonly _tag: "property";
   readonly key: string;
   readonly value: ESTree.Node;
-  readonly property: ESTree.ObjectProperty;
+  readonly property: ESTree.ObjectProperty | ESTree.ObjectMethodProperty;
 };
 
 /** One entry of an object literal alternative, in source order. */
