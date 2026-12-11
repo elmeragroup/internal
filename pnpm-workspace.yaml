@@ -9,7 +9,7 @@ catalog:
   "@types/react": 19.3.3
   "@types/react-dom": 19.3.0
   eslint-plugin-turbo: 2.11.13
-  effect: 4.2.0
+  effect: 4.2.1
   # The Effect language service: an Effect-patched tsrs and oxlint binding, run by `pnpm lint:effect`
   # through the `effect-tsgo` proxy. Each release supports exact tsrs and oxlint versions (the "Supported
   # Package Versions" table in its README).
@@ -35,8 +35,3 @@ allowBuilds:
   "@parcel/watcher": true
 
 minimumReleaseAge: 4320
-
-minimumReleaseAgeExclude:
-  # Admits the exact effect 4.2.0 (published 2026-12-02T04:38:43Z) before the gate does. Remove this
-  # entry after 2026-12-05T04:38:43Z, when the gate admits it.
-  - effect@4.2.0
