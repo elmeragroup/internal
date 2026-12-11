@@ -144,8 +144,8 @@ function nodeKindFromCompilerKind(kind: Node["kind"]): BackendNodeFacts["kind"] 
 
 /**
  * Keyword and expression kinds the compiler's `isTypeNode` admits outside the
- * type-node range. Hand-copied from `isTypeNodeKind` in
- * `typescript/dist/ast/is.js`, which the library does not export;
+ * type-node range. Hand-copied from `isTypeNodeKind` in the pinned tsrs's
+ * `tsrs/dist/ast/is.js` (the `tsrs/ast/is` subpath), which does not export it;
  * `test/node-kind-table.test.ts` fails when the two drift.
  */
 const typeNodeKindsOutsideRange: ReadonlySet<Node["kind"]> = new Set([
@@ -161,7 +161,6 @@ const typeNodeKindsOutsideRange: ReadonlySet<Node["kind"]> = new Set([
   SyntaxKind.UndefinedKeyword,
   SyntaxKind.NeverKeyword,
   SyntaxKind.IntrinsicKeyword,
-  SyntaxKind.ExpressionWithTypeArguments,
   SyntaxKind.JSDocAllType,
   SyntaxKind.JSDocNullableType,
   SyntaxKind.JSDocNonNullableType,

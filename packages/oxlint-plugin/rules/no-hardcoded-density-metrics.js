@@ -81,7 +81,7 @@ function objectPropValue(obj, name) {
 }
 
 /**
- * @param {ESTree.ObjectProperty} prop
+ * @param {ESTree.ObjectProperty | ESTree.ObjectMethodProperty} prop
  * @returns {string | null}
  */
 function propertyName(prop) {

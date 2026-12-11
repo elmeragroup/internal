@@ -119,6 +119,7 @@
           "schemaSync": "off",
           "strictBooleanExpressions": "off",
           "preferEffectArray": "off",
+          "preferEffectNumber": "off",
           "preferEffectRecord": "off",
           "preferEffectString": "off",
 
@@ -183,7 +184,7 @@
           "preferNamespaceImport": "error",
           "serviceNotAsClass": "error",
           // A service key is `elmera/<package>/<Service>` (src/backend/service.ts, src/extractor.ts); no keyPatterns
-          // formula of @effect/tsgo 0.74.1 produces it (each starts with the full package name or with none), and a key
+          // formula of @effect/tsgo 0.76.2 produces it (each starts with the full package name or with none), and a key
           // is the service's runtime identity.
           "deterministicKeys": "off",
           // Effect.fn gives each operation a span and a name, the operation design of the services layer, which
