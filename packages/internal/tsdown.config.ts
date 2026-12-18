@@ -12,7 +12,7 @@ export default defineConfig({
   },
   platform: "node",
   format: "esm",
-  target: "node24",
+  target: "node26",
   // tsrs runs the TypeScript 7 declaration emitter through its own API. The plugin never selects
   // this generator automatically, so it is named here.
   dts: { generator: "tsrs" },

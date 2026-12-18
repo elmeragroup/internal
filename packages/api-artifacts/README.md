@@ -1,6 +1,6 @@
 # API artifacts
 
-Generate committed component API JSON with one call. Requires Node >=24.13.0 <25. This private workspace implements generation for `@elmeragroup/internal`. TypeScript is included as a runtime dependency of the published package.
+Generate committed component API JSON with one call. Requires Node >=26.15.1 <27. This private workspace implements generation for `@elmeragroup/internal`. TypeScript is included as a runtime dependency of the published package.
 
 ```ts
 import { generateApiArtifacts } from "@elmeragroup/internal/api-artifacts";

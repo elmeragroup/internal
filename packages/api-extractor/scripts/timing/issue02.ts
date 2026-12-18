@@ -1,7 +1,12 @@
 import { join } from "node:path";
 
 import { compilerIdentity } from "../compiler.ts";
-import { assertNodeMajor, issue02TimingCommand, knownIssue02TimingCommands } from "../files.ts";
+import {
+  assertBaselineNodeMajor,
+  assertNodeMajor,
+  issue02TimingCommand,
+  knownIssue02TimingCommands,
+} from "../files.ts";
 import { pinnedTypeScript7Compiler, previousTypeScript7Compiler } from "../fixture-contracts.ts";
 import {
   assertBytesReceivedBudget,
@@ -109,9 +114,10 @@ function checkStoredReport(stored: TimingReport, measured: TimingReport): void {
   if (!knownIssue02TimingCommands.includes(stored.command)) {
     throw new Error("The stored Issue 02 timing command identity is unrecognized: " + stored.command);
   }
-  assertNodeMajor(stored.runtime.node);
+  // The stored baseline keeps the Node major and compiler that recorded it; the live run uses the
+  // required major and the pinned compiler.
+  assertBaselineNodeMajor(stored.runtime.node);
   assertNodeMajor(measured.runtime.node);
-  // The stored baseline keeps the compiler that recorded it; the live run uses the pinned one.
   if (stored.runtime.compiler !== previousTypeScript7Compiler) {
     throw new Error("The timing report compiler pin is stale: " + stored.runtime.compiler);
   }

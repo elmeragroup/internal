@@ -14,7 +14,7 @@ import {
   issue14TimingWallClockContract,
   issue14TimingWallClockRationale,
 } from "../conformance/contract.ts";
-import { assertNodeMajor, decodeJson } from "../files.ts";
+import { assertBaselineNodeMajor, assertNodeMajor, decodeJson } from "../files.ts";
 import { pinnedTypeScriptVersion, previousTypeScript7Compiler } from "../fixture-contracts.ts";
 import {
   assertFixtureOracle,
@@ -247,7 +247,7 @@ export function subtractTotals(current: TimingTotals, baseline: TimingTotals): T
 }
 
 function assertBaselineIdentity(baseline: TimingReport): void {
-  assertNodeMajor(baseline.runtime.node);
+  assertBaselineNodeMajor(baseline.runtime.node);
   if (baseline.runtime.compiler !== previousTypeScript7Compiler) {
     throw new Error(`Issue 14 timing requires the ${previousTypeScript7Compiler} Issue 02 baseline.`);
   }

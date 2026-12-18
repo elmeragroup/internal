@@ -82,7 +82,7 @@ walk when refreshing the vendored upstream files.
 
 ## Tests
 
-Run the rule tests and type-check with Node 24:
+Run the rule tests and type-check with Node 26:
 
 ```sh
 pnpm --filter @elmeragroup/oxlint-plugin-anti-slop test

@@ -5,8 +5,16 @@ import { relative } from "node:path";
 
 /** Leaf file helpers shared by every script; this module imports no sibling. */
 
-/** Timing evidence gates on Node major 24; the exact patch is a recorded observation. */
-export const requiredNodeMajor = 24 as const;
+/** Live timing evidence gates on Node major 26; the exact patch is a recorded observation. */
+const requiredNodeMajor = 26 as const;
+
+/**
+ * The Node major that recorded the immutable Issue 02 baseline.
+ *
+ * `test/fixtures/timing-boundary.json` names Node 24 forever, as it names the compiler that
+ * recorded it. Live runs and the refreshable Issue 14 report gate on `requiredNodeMajor`.
+ */
+const baselineNodeMajor = 24 as const;
 
 function nodeMajor(version: string): number {
   const [major] = version.split(".");
@@ -20,6 +28,15 @@ function nodeMajor(version: string): number {
 export function assertNodeMajor(version: string = process.versions.node): void {
   if (nodeMajor(version) !== requiredNodeMajor) {
     throw new Error(`Timing evidence requires Node ${requiredNodeMajor}.x, got ${version}`);
+  }
+}
+
+/** Checks the Node version the immutable Issue 02 baseline records, never the live runtime. */
+export function assertBaselineNodeMajor(version: string): void {
+  if (nodeMajor(version) !== baselineNodeMajor) {
+    throw new Error(
+      `The Issue 02 timing baseline was recorded on Node ${baselineNodeMajor}.x, got ${version}`
+    );
   }
 }
 

@@ -74,7 +74,7 @@ rule on self-referencing and doubled values and fails on a crash or a run that d
 
 ## Tests
 
-Run the rule-tester suites and type-check with Node 24:
+Run the rule-tester suites and type-check with Node 26:
 
 ```sh
 pnpm --filter @elmeragroup/oxlint-test-rules test

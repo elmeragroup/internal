@@ -27,7 +27,7 @@ The `canary` channel receives checked main-branch changes automatically. Stable 
 when a maintainer merges the version PR. After the first stable release, install stable with
 `pnpm add -D @elmeragroup/internal@latest`, or pin an exact version for repeatable builds.
 
-Requires Node >=24.13.0 <25 on macOS arm64/x64 or Linux x64/arm64 (glibc or musl). The bundled
+Requires Node >=26.15.1 <27 on macOS arm64/x64 or Linux x64/arm64 (glibc or musl). The bundled
 compiler, [tsrs](https://github.com/oxc-project/tsrs), follows TypeScript 7.1; where its native binary
 is not installed, generation fails with a `BackendError` naming the missing binary. tsrs also ships
 Windows x64 and arm64 binaries, but Windows is not supported: extraction path identity is not Windows-aware yet.
