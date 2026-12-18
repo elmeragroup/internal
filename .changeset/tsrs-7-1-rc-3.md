@@ -2,7 +2,7 @@
 "@elmeragroup/internal": patch
 ---
 
-The TypeScript 7.1 release candidate that tsrs `7.1.0-rc.2` ports changes some extractor and artifact output. A class's member order is deterministic for a given compiler: members of a merged project interface's `extends` types first, then the compiler checker's member list, which changed in this release candidate:
+The TypeScript 7.1 release candidate that tsrs `7.1.0-rc.3` ports changes some extractor and artifact output. A class's member order is deterministic for a given compiler: members of a merged project interface's `extends` types first, then the compiler checker's member list, which changed in this release candidate:
 
 - Static members are ordered by declaration position (microsoft/TypeScript#65093) instead of the class's own statics first. A static declared in a base class before the derived class's own statics now precedes them in the `methods` and `properties` of `@elmeragroup/internal/api-extractor`'s class model.
 - The inherited instance members of a deeper hierarchy can change places. For `class C extends B` with `class B extends A`, the instance fields of `C` are now listed own first, then `B`'s, then `A`'s (`[c, b, a]`), where they were `[c, a, b]`.
