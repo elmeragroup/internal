@@ -28,6 +28,7 @@
           "classSelfMismatch": "error",
           "duplicatePackage": "error",
           "effectFnImplicitAny": "error",
+          "emptySchemaStructInTool": "error",
           "errorPayloadShadowsName": "error",
           "experimentalApiUsage": "error",
           "floatingEffect": "error",
@@ -184,12 +185,16 @@
           "preferNamespaceImport": "error",
           "serviceNotAsClass": "error",
           // A service key is `elmera/<package>/<Service>` (src/backend/service.ts, src/extractor.ts); no keyPatterns
-          // formula of @effect/tsgo 0.76.2 produces it (each starts with the full package name or with none), and a key
+          // formula of @effect/tsgo 0.78.0 produces it (each starts with the full package name or with none), and a key
           // is the service's runtime identity.
           "deterministicKeys": "off",
           // Effect.fn gives each operation a span and a name, the operation design of the services layer, which
           // re-enables it.
           "effectFnOpportunity": "off",
+          // CompilerBackend.layer and ProjectExtractor.live are static members, and ProjectExtractor.live is public
+          // through @elmeragroup/internal/api-extractor, so moving them to module-level exports changes a published
+          // API. Re-enabled by the services layer, which owns how each service exposes its layers.
+          "noStaticLayerOnService": "off",
           // Schema.Finite narrows what decodes and changes the declared schema types, and the extractor's model and
           // warning schemas (src/model.ts, src/warnings.ts) are published through @elmeragroup/internal/api-extractor.
           // Re-enabled by the extractor layer, which owns those public types.

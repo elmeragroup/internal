@@ -3,30 +3,30 @@ packages:
   - tooling/*
 
 catalog:
-  "@changesets/cli": 3.1.0
+  "@changesets/cli": 3.2.0
   "@oxlint/plugins": 1.96.0
-  "@types/node": 26.6.11
-  "@types/react": 19.3.3
+  "@types/node": 26.6.12
+  "@types/react": 19.3.4
   "@types/react-dom": 19.3.0
-  eslint-plugin-turbo: 2.11.13
+  eslint-plugin-turbo: 2.11.14
   effect: 4.2.1
   # The Effect language service: an Effect-patched tsrs and oxlint binding, run by `pnpm lint:effect`
   # through the `effect-tsgo` proxy. Each release supports exact tsrs and oxlint versions (the "Supported
   # Package Versions" table in its README).
   # Bump it with tsrs and oxlint, and decide each rule it adds in tooling/typescript/effect.json.
-  "@effect/tsgo": 0.76.2
-  # The Oxc tools move as one release train. They stay on oxlint 1.96.0's: in 1.97.0 a JS plugin's
-  # getNodeByRangeIndex, which RuleTester calls for each report, throws inside a TypeScript namespace
-  # (oxc-project/oxc#30960).
+  "@effect/tsgo": 0.78.0
+  # The Oxc tools move as one release train. They stay on oxlint 1.96.0's: @effect/tsgo 0.78.0 supports
+  # oxlint 1.96.0 and 1.97.0 only, and in 1.97.0 a JS plugin's getNodeByRangeIndex, which RuleTester
+  # calls for each report, throws inside a TypeScript namespace (oxc-project/oxc#30960).
   oxfmt: 0.81.0
   oxlint: 1.96.0
   oxc-parser: 0.161.0
   react: 19.3.1
   esbuild: 0.28.2
-  tsdown: 0.23.7
-  tsrs: 7.1.0-rc.2
-  turbo: 2.11.13
-  undici: 8.14.0
+  tsdown: 0.23.10
+  tsrs: 7.1.0-rc.3
+  turbo: 2.11.14
+  undici: 8.14.1
   vitest: 5.1.2
   yaml: 2.9.1
 
@@ -38,28 +38,3 @@ allowBuilds:
   "@parcel/watcher": true
 
 minimumReleaseAge: 4320
-
-minimumReleaseAgeExclude:
-  # Admits the exact tsrs 7.1.0-rc.2 and its platform binaries (published 2026-12-08T14:31:39Z to
-  # 14:41:01Z) before the gate does: @effect/tsgo 0.76.2 supports it, and not rc.3. Remove these
-  # entries after 2026-12-11T14:41:01Z, when the gate admits them.
-  - tsrs@7.1.0-rc.2
-  - "@tsrs/darwin-arm64@7.1.0-rc.2"
-  - "@tsrs/darwin-x64@7.1.0-rc.2"
-  - "@tsrs/linux-arm64-gnu@7.1.0-rc.2"
-  - "@tsrs/linux-arm64-musl@7.1.0-rc.2"
-  - "@tsrs/linux-x64-gnu@7.1.0-rc.2"
-  - "@tsrs/linux-x64-musl@7.1.0-rc.2"
-  - "@tsrs/win32-arm64@7.1.0-rc.2"
-  - "@tsrs/win32-x64@7.1.0-rc.2"
-  # Admits the exact @effect/tsgo 0.76.2 and its platform binaries (published 2026-12-09T13:49:39Z to
-  # 13:52:01Z) before the gate does. Remove these entries after 2026-12-12T13:52:01Z, when the gate
-  # admits them.
-  - "@effect/tsgo@0.76.2"
-  - "@effect/tsgo-darwin-arm64@0.76.2"
-  - "@effect/tsgo-darwin-x64@0.76.2"
-  - "@effect/tsgo-linux-arm@0.76.2"
-  - "@effect/tsgo-linux-arm64@0.76.2"
-  - "@effect/tsgo-linux-x64@0.76.2"
-  - "@effect/tsgo-win32-arm64@0.76.2"
-  - "@effect/tsgo-win32-x64@0.76.2"
