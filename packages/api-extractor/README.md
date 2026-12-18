@@ -298,8 +298,9 @@ git -C ../../.ref/effect checkout --detach effect@4.2.1
 
 The Effect reference resolves to commit `97bb35b0d030a3423dd7ddb3517adfe7a1e4592b`. Runtime
 `effect` remains pinned to that release in `pnpm-workspace.yaml`. Timing evidence gates on Node
-major 24 and records the exact patch as an observation, so any `>=24.13.0 <25` runtime can
-run the package tests.
+major 26 and records the exact patch as an observation, so any `>=26.15.1 <27` runtime can
+run the package tests. The immutable Issue 02 baseline was recorded on Node 24 and is checked
+against that major.
 
 The semantic model and resolver boundary are original workspace code informed by the upstream
 extractor. Any future source port must retain the relevant MIT attribution in `NOTICE`. Package code

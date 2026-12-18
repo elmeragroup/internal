@@ -4,7 +4,7 @@ Shared engineering tools for the Elmera Group.
 
 ## Usage
 
-Requires Node >=24.13.0 <25.
+Requires Node >=26.15.1 <27.
 
 ```sh
 pnpm add -D @elmeragroup/internal@canary

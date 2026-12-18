@@ -3,7 +3,7 @@
 Private workspace for publication identity, configuration, versioning, policy, and Effect
 operations. Each call releases one package; a repository with several public packages releases
 them with one call each. It is not published; `@elmeragroup/internal` remains the only npm package. Consumers
-import the operations from `@elmeragroup/internal/release`. Requires Node >=24.13.0 <25.
+import the operations from `@elmeragroup/internal/release`. Requires Node >=26.15.1 <27.
 
 Callers pass checkout root, package directory, and package name. The module does not derive the
 repository from its own path. `resolveReleasePackage` resolves both directories, requires the package

@@ -77,7 +77,7 @@ filenames contain the package path (`packages/fuse/...`).
 
 ## Tests
 
-Run the rule-tester suites and type-check with Node 24:
+Run the rule-tester suites and type-check with Node 26:
 
 ```sh
 pnpm --filter @elmeragroup/oxlint-plugin test

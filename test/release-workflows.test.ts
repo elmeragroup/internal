@@ -152,7 +152,7 @@ describe("release workflow npm authentication", () => {
     const version = /^npm install --global npm@(\d+)\.(\d+)\.(\d+)$/u.exec(asString(pin.run, "run").trim());
     if (version === null) throw new Error("the npm pin must name an exact version");
     // npm documents 11.21.0 as the first release whose `dist-tag` authenticates over OIDC
-    // (npm/cli#10038). The npm bundled with .node-version is older.
+    // (npm/cli#10038). The exact pin keeps one known npm, whatever .node-version bundles.
     const [major, minor] = [Number(version[1]), Number(version[2])];
     expect(
       major > 11 || (major === 11 && minor >= 21),
