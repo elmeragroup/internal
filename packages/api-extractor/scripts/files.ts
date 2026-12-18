@@ -6,7 +6,7 @@ import { relative } from "node:path";
 /** Leaf file helpers shared by every script; this module imports no sibling. */
 
 /** Live timing evidence gates on Node major 26; the exact patch is a recorded observation. */
-export const requiredNodeMajor = 26 as const;
+const requiredNodeMajor = 26 as const;
 
 /**
  * The Node major that recorded the immutable Issue 02 baseline.
@@ -14,7 +14,7 @@ export const requiredNodeMajor = 26 as const;
  * `test/fixtures/timing-boundary.json` names Node 24 forever, as it names the compiler that
  * recorded it. Live runs and the refreshable Issue 14 report gate on `requiredNodeMajor`.
  */
-export const baselineNodeMajor = 24 as const;
+const baselineNodeMajor = 24 as const;
 
 function nodeMajor(version: string): number {
   const [major] = version.split(".");

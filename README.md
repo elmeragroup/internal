@@ -205,10 +205,11 @@ leave gaps in canary numbering.
   expired entry can't be used or edited, so delete it and create a new one. Add each entry shortly
   before the run that uses it.
 - `npm dist-tag` authenticates over OIDC from npm 11.21.0
-  ([npm/cli#10038](https://github.com/npm/cli/pull/10038)), and the npm bundled with
-  `.node-version` is older. The [publish workflow](.github/workflows/publish-release.yml) installs
-  an exact npm before the engine runs. That global install skips pnpm's `minimumReleaseAge` check,
-  so raise the pin only to a release older than the window in `pnpm-workspace.yaml`.
+  ([npm/cli#10038](https://github.com/npm/cli/pull/10038)). The
+  [publish workflow](.github/workflows/publish-release.yml) installs an exact npm before the engine
+  runs, so both paths use one known npm whatever `.node-version` bundles. That global install skips
+  pnpm's `minimumReleaseAge` check, so raise the pin only to a release older than the window in
+  `pnpm-workspace.yaml`.
 - Keep the package's publishing access at "Require two-factor authentication and disallow bypass
   2fa tokens". That setting stops every npm token from publishing the package and leaves trusted
   publishing working. Delete the `NPM_TOKEN` Actions secret after the first trusted publication.
