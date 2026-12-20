@@ -164,6 +164,7 @@ function enrichPart(
       required: fact.required,
     };
     if (fact.values !== null) addition.values = fact.values;
+    if (fact.requires !== null) addition.requires = fact.requires;
     additions.push(addition);
   }
   if (additions.length > current.forwardedCount) {

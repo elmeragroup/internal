@@ -25,7 +25,16 @@ default leaves `undocumented-dependency-prop` out, so a selected dependency prop
 description fails generation until the project redeclares it or allows the code.
 The private workspace generator supplies no consumer defaults.
 
-All relative paths resolve against `projectRoot`. Each output must be a distinct `.json` file. The returned components include the generated parts, serialized `text`, absolute `outputFile`, and a `changed` flag. `generatedBy` optionally supplies the artifact's `$generated` banner.
+All relative paths resolve against `projectRoot`. Each output must be a distinct `.json` file.
+Both modes reject outputs that are symlinks, share a file with another output or the tsconfig,
+or pass through a directory symlink with a missing target. Directory links to existing directories
+are allowed. The checks run before extraction and require no directory listings.
+
+For new files, generation treats canonically equivalent Unicode names as duplicates. Names
+differing only in case are allowed when the filesystem can be identified as case-sensitive.
+
+The returned components include the generated parts, serialized `text`, absolute `outputFile`, and
+a `changed` flag. `generatedBy` optionally supplies the artifact's `$generated` banner.
 
 Use `mode: "check"` before any generation in CI. It throws `ApiArtifactsDriftError` listing missing or stale files without writing files or creating directories. The default `write` mode validates the complete inventory before writing, and leaves unchanged files untouched. Each changed file is replaced through a sibling temporary file; filesystem failures can leave earlier files in a batch updated, so batch rollback is not guaranteed. No files outside the explicit inventory are pruned.
 
@@ -73,7 +82,10 @@ alternative is the extra props of one arm that admits the value, less the props 
 requires, and an object passes with every prop of any one alternative. Only minimal alternatives
 stay, each once. Button's `size` lists `{ "icon": [["aria-label"]], … }`, and a value that one
 arm admits with `aria-label` and another with `aria-labelledby` lists
-`[["aria-label"], ["aria-labelledby"]]`. A prop whose values need nothing omits the field.
+`[["aria-label"], ["aria-labelledby"]]`. A prop whose values need nothing omits the field. A
+selected dependency prop's row reads `requires` from the same accepted props union, so a union a
+dependency declares documents its value requirements as a project-declared one does. A value such
+as `__proto__` is an ordinary key of `requires`.
 
 Each part's `sourcePath`, `rsc`, and prop `defaultValue` come from the authored implementation, not
 from the public call-signature declaration. React `memo` and `forwardRef` wrappers, including nested

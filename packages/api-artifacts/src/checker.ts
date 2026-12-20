@@ -319,7 +319,9 @@ function valueRequirementsOf(
   const [first, ...rest] = arms;
   if (first === undefined) return null;
   const everywhere = [...first.required].filter((name) => rest.every((arm) => arm.required.has(name)));
-  const requirements: Record<string, readonly (readonly string[])[]> = {};
+  // Entries, not assignment: assigning a value named `__proto__` to a plain object would set its
+  // prototype instead of adding a key. `Object.fromEntries` defines every value as an own key.
+  const requirements: [string, readonly (readonly string[])[]][] = [];
   for (const value of values) {
     const alternatives: (readonly string[])[] = [];
     for (const arm of arms) {
@@ -340,12 +342,15 @@ function valueRequirementsOf(
           (other, at) => at !== index && isSubset(other, needs) && (other.length < needs.length || at < index)
         )
     );
-    requirements[value] = minimal.sort(
-      (left, right) =>
-        left.length - right.length || compareUtf16CodeUnits(left.join("\u0000"), right.join("\u0000"))
-    );
+    requirements.push([
+      value,
+      minimal.sort(
+        (left, right) =>
+          left.length - right.length || compareUtf16CodeUnits(left.join("\u0000"), right.join("\u0000"))
+      ),
+    ]);
   }
-  return Object.keys(requirements).length === 0 ? null : requirements;
+  return requirements.length === 0 ? null : Object.fromEntries(requirements);
 }
 
 /**
@@ -492,6 +497,11 @@ export type CurrentPartPropFact = {
   readonly type: string | null;
   /** The prop's string literal options, as `literalValuesOf` reads them. */
   readonly values: readonly string[] | null;
+  /**
+   * The props each of `values` needs beside it, read from the arms of the part's props union as a
+   * declared row's are, or `null` when no value needs anything.
+   */
+  readonly requires: Readonly<Record<string, readonly (readonly string[])[]>> | null;
   readonly required: boolean;
   /** The JSDoc description of every declaration, with repeated paragraphs removed. */
   readonly description: string;
@@ -531,9 +541,11 @@ export function readPartPropFact(
     property.declarations.map((declaration) => declaringPackage(context, declaration.path))
   );
   const [owner] = owners;
+  const values = literalValuesOf(type);
   return {
     type: printType(context.checker, type),
-    values: literalValuesOf(type),
+    values,
+    requires: values === null ? null : valueRequirementsOf(part.arms, propName, values),
     required: !isOptional(property),
     description: dedupeDocumentation(context.checker.getDocumentationCommentOfSymbol(property)),
     defaultValue: defaultTagText(context, property),
@@ -553,6 +565,8 @@ export type LibraryPartApi = {
   readonly forwarded: PartForwarded;
   /** Every prop the part accepts, in checker order, forwarded ones included. */
   readonly props: ReadonlyMap<string, TsSymbol>;
+  /** The arms of the accepted props type when it is a union; empty otherwise. */
+  readonly arms: readonly PropsArm[];
   /** The published rows, or `null` when the part could not be described. */
   readonly part: ApiPart | null;
 };
@@ -725,10 +739,8 @@ export function extractPart(
 ): LibraryPartApi {
   const source = partSourceFromInspection(context, request.name, sourceResult, problems);
   const contract = partContractOf(context.checker, request.type);
-  const props =
-    contract.kind === "one" && contract.props.kind === "resolved"
-      ? contract.props.props
-      : new Map<string, TsSymbol>();
+  const resolved = contract.kind === "one" && contract.props.kind === "resolved" ? contract.props : null;
+  const props = resolved?.props ?? new Map<string, TsSymbol>();
   const forwarded = withForwardedValue(
     props.size === 0 ? emptyForwarded : forwardedOfProps(context, props.values()),
     sourceResult
@@ -738,6 +750,7 @@ export function extractPart(
     source,
     forwarded,
     props,
+    arms: resolved?.arms ?? [],
     part: describePart(context, request, contract, source, forwarded, problems),
   };
 }

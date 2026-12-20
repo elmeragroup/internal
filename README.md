@@ -145,7 +145,8 @@ all pending changesets were consumed. It never publishes a missing stable versio
 later ordinary commit reaches main.
 
 The release commit runs the full main checks, then the publisher packs and verifies its stable
-archive. A stable retry may publish an older version without moving `latest` backward. The first
+archive. A retry can publish an older stable, but it leaves `latest` alone if npm lists a newer
+stable, even when the tag itself appears out of date. The first
 stable replaces the `0.0.0-stage` placeholder npm puts on `latest` when staged publishing creates
 a package name.
 
@@ -184,8 +185,10 @@ sets `NPM_CONFIG_PROVENANCE=false` for the retry command only.
 
 If preparation failed before the archive was uploaded, rerun the original **Merge** workflow's failed
 jobs. That rebuilds the original checked commit using its reserved version. The manual retry workflow
-intentionally refuses an incomplete record. Retain the record and original workflow run until recovery
-is complete. Lookup and manual retry leave incomplete records untouched. Preparation removes an empty
+refuses an incomplete record. The rerun attaches a rebuilt archive only to a draft, and only
+if npm has no such version or confirms the same bytes and commit. If a published record lost its
+archive, restore the original `release.tgz` from a backup or npm before retrying. Retain the
+record and original workflow run until recovery is complete. Lookup and manual retry leave incomplete records untouched. Preparation removes an empty
 failed-upload placeholder only after revalidating the saved release intent. Failed preparations can
 leave gaps in canary numbering.
 

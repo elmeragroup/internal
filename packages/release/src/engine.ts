@@ -18,13 +18,13 @@ import { createNpmPublisher, readRegistry } from "./npm.ts";
 import { alreadyReleasedSkip, plannedSkip, publishedOutcome, supersededSkip } from "./outcome.ts";
 import type { ReleaseOutcome, ReleaseRecordIdentity } from "./outcome.ts";
 import { changesetBaseBranch, plannedCanaryBase } from "./plan.ts";
-import { decideCanary } from "./policy.ts";
+import { decideCanary, npmIdentity } from "./policy.ts";
 import type { CanarySkip } from "./policy.ts";
 import { liveConfirmation, publishVerifiedRelease } from "./publication.ts";
 import type { PublicationDeps } from "./publication.ts";
 import { decodeRecordTag, recordTagText } from "./record-tag.ts";
 import { recordTestedVersions } from "./record.ts";
-import { createReleaseStore } from "./store.ts";
+import { createReleaseStore, publishedWithoutArchive } from "./store.ts";
 import type { ReleaseStore, SavedRelease } from "./store.ts";
 import { parseTestedVersions, sameTestedVersions } from "./tested-versions.ts";
 import type { TestedVersions } from "./tested-versions.ts";
@@ -91,7 +91,12 @@ function logResumedTestedVersions(
   );
 }
 
-/** Reserves the record, then packs, verifies, and uploads its archive. Resuming never repacks. */
+/**
+ * Reserves the record, then packs, verifies, and uploads its archive. Resuming a record that holds
+ * its archive never repacks. A published record without its archive is refused before packing, and
+ * a rebuilt archive is attached only when npm lacks its version or holds these exact bytes from
+ * this commit, so no record keeps an archive npm contradicts.
+ */
 function recordRelease(
   intent: ReleaseIntent,
   tested: TestedVersions | undefined,
@@ -106,8 +111,13 @@ function recordRelease(
       const release = yield* deps.verifyArchive(intent, bytes);
       return { saved, release };
     }
+    if (saved.status === "completed") {
+      return yield* new ReleaseError({ message: publishedWithoutArchive(saved) });
+    }
     const bytes = yield* lift(() => adapter.pack(intent));
     const release = yield* deps.verifyArchive(intent, bytes);
+    const registry = yield* deps.readRegistry();
+    yield* lift(() => npmIdentity(release, registry));
     const uploaded = yield* deps.store.upload(saved, bytes);
     return { saved: uploaded, release };
   });
@@ -434,7 +444,8 @@ export const releaseCheckedCommit = production.releaseCheckedCommit;
  * recorded intent before publishing. The tag is the package's own (`<package>@v<version>`,
  * `<package>@canary-<commit>`) or a legacy `v<version>` or `canary-<commit>` record. Never packs and
  * never reads the Changesets configuration. A missing record fails naming the requested tag; an
- * incomplete one keeps the Merge-job guidance. Succeeds with `Published` under the tag the record
+ * incomplete draft keeps the Merge-job guidance, and a published record without its archive asks
+ * for its original archive. Succeeds with `Published` under the tag the record
  * lives under, legacy or scoped, or `Skipped` when a newer release supersedes the canary or an
  * earlier call already finished the record.
  */

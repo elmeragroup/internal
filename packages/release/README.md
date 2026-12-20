@@ -53,7 +53,8 @@ formatRecordTag(key: RecordKey): string
   does not read the Changesets configuration or the base branch. It accepts the package's own tag
   or a legacy tag; any other string fails before a request, as does another package's scoped tag.
   A record tag with no prepared release fails naming that tag; an incomplete prepared record fails
-  telling you to rerun the original Merge job.
+  telling you to rerun the original Merge job, and a published record without its archive fails
+  asking you to attach its original `release.tgz`.
 - `parseRecordTag` splits a record tag into its generation, package, channel, and version or
   commit, and returns `undefined` for any other string.
 - `formatRecordTag` writes the scoped tag the store creates for a package and a stable version or
@@ -112,9 +113,10 @@ or above the canary's base, with or without commit metadata.
 
 A record is finished once GitHub reports its release with `draft: false`. When a GitHub answer
 leaves out `draft`, the store reads the release by id. When that answer leaves it out too, the call
-fails with a `ReleaseError` naming the tag. The completion `PATCH` must answer with the same release
-under the same tag, still holding the verified archive. An answer without `draft: false` makes the
-store read the release again. A release retagged during publication fails the call, naming both
+fails with a `ReleaseError` naming the tag. A record holding its archive can then be retried; one
+without it asks you to check its status on GitHub first. The completion `PATCH` must answer with
+the same release under the same tag, still holding the verified archive. An answer without
+`draft: false` makes the store read the release again. A release retagged during publication fails the call, naming both
 tags, and so does a published release without its verified archive. On a re-run or a retry the engine
 still verifies the recorded archive and checks it against npm, then returns `already-released`
 without sending the completion `PATCH` again. npm counts as already holding the archive when the
@@ -221,8 +223,19 @@ Archive verification materializes the bytes in a scratch directory acquired with
 scoped cleanup; a killed process can leave temp directories and, for a consumer pack adapter that
 rewrites the working tree, rewritten manifests.
 
-Retry restores the recorded archive bytes and verifies those exact bytes. If preparation never
-uploaded the archive, retry refuses and the original Merge job must be rerun.
+Retry requires the original archive and verifies its bytes against the record and npm.
+If a draft lacks its archive, rerun the original Merge job. Before attaching the rebuilt archive,
+the engine checks npm. A different integrity or commit for that version stops the upload.
+
+If a published record lacks its archive, restore the original `release.tgz` from a backup or npm
+(`npm pack <package>@<version>`) and retry. The engine refuses to pack a record it already knows
+is published. If GitHub reports publication during packing, the final status check stops attachment.
+If GitHub does not report whether a record without its archive is a draft, check the release on
+GitHub, then follow the step for its status.
+
+A stable must outrank the current `latest` to take the tag. A newer stable in the same registry
+response also blocks promotion, even if the tag is stale. This guard cannot detect a newer
+release missing from both the tag and the version list.
 
 The canary decision for a checked commit is one policy function: it either names the canary
 version to cut or names what supersedes the commit. A published stable whose commit is a descendant

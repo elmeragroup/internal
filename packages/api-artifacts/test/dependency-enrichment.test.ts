@@ -137,6 +137,48 @@ export const ToggleGroup = { Root };
     ).toEqual([["size", "How large the control renders.", '"lg"']]);
   });
 
+  it("lists the props a selected prop's value needs, from the arms of the accepted props union", async () => {
+    // The compiler rejects `{ size: "icon" }` without `aria-label`, so the row says `icon` needs it,
+    // as it does for the same union declared in the project.
+    const root = await fixture({
+      ...dependencyFiles,
+      "node_modules/fixture-dependency/button.d.ts": `export type ButtonProps =
+  | {
+      /** Size of the button. */
+      size: "icon";
+      /** Name of an icon-only button. */
+      "aria-label": string;
+    }
+  | {
+      /** Size of the button. */
+      size: "text";
+      /** Name of an icon-only button. */
+      "aria-label"?: string;
+    };
+`,
+      "src/button.ts": `import type { ButtonProps } from "fixture-dependency/button";
+
+export function Button(props: ButtonProps): string {
+  return props.size;
+}
+`,
+    });
+    const result = await generateApiArtifacts({
+      ...options(root, [
+        { slug: "button", entryFile: "src/button.ts", exportNames: ["Button"], outputFile: "docs/api.json" },
+      ]),
+      includeExternalTypes: ["fixture-dependency"],
+    });
+    const props = new Map(result.components[0]?.parts[0]?.props.map((prop) => [prop.name, prop]));
+    expect(props.get("size")).toMatchObject({
+      origin: { packageName: "fixture-dependency" },
+      values: ["icon", "text"],
+      requires: { icon: [["aria-label"]] },
+    });
+    expect(props.get("aria-label")).toMatchObject({ origin: { packageName: "fixture-dependency" } });
+    expect(props.get("aria-label")).not.toHaveProperty("requires");
+  });
+
   it("does not blame the selected package for a prop that an unselected package also declares", async () => {
     const root = await fixture({
       ...dependencyFiles,

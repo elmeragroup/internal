@@ -87,7 +87,13 @@ describe("durable GitHub release records", () => {
     expect(github.requests.filter((request) => request.includes("/releases?"))).toHaveLength(1);
   });
 
-  it("fails closed when the archive was never uploaded", async () => {
+  it.each([
+    ["draft", "Release preparation is incomplete; rerun its original Merge job before retrying publication"],
+    [
+      "completed",
+      "Release record v0.2.0 is published without its archive. Attach the original release.tgz, such as npm's tarball of 0.2.0, before retrying it",
+    ],
+  ] as const)("fails closed when the archive of a %s record was never uploaded", async (status, reason) => {
     const store = createReleaseStore(
       createGitHubClient({
         repository: "example/package",
@@ -102,10 +108,10 @@ describe("durable GitHub release records", () => {
       packageName: fuse,
       intent: stable,
       tested: undefined,
-      status: "draft",
+      status,
       asset: { state: "missing" },
     };
-    await expect(run(store.download(missing))).rejects.toThrow("original Merge job");
+    await expect(run(store.download(missing))).rejects.toThrow(reason);
   });
 
   it.each([403, 404])("does not read a %i listing as an empty history", async (status) => {
@@ -686,6 +692,59 @@ describe("upload revalidation against a record changed while packing", () => {
     expect(record.assets).toEqual(assetsBefore);
     expect(mutations(github.requests).filter((request) => request.includes("assets"))).toEqual([]);
   });
+
+  // Without its draft state and its archive, neither retrying nor rebuilding is safe: the operator
+  // reads the status on GitHub first.
+  const readByIdWithoutDraft = (request: string) => /^GET \S+\/releases\/\d+$/u.test(request);
+  const statusUnknown = (selectedTag: string) =>
+    `GitHub does not report whether release record ${selectedTag} is a draft, and it holds no uploaded release.tgz. Check the release on GitHub: rerun the original Merge job for a draft, or attach the original release.tgz, such as npm's tarball of 0.2.0, to a published release before retrying it`;
+
+  it.each([
+    [
+      "a new draft published",
+      [],
+      undefined,
+      "missing",
+      "@acme/fuse@v0.2.0",
+      "Release record @acme/fuse@v0.2.0 is published without its archive. Attach the original release.tgz, such as npm's tarball of 0.2.0, before retrying it",
+    ],
+    [
+      "a new draft read back without its draft state",
+      [],
+      readByIdWithoutDraft,
+      "missing",
+      "@acme/fuse@v0.2.0",
+      statusUnknown("@acme/fuse@v0.2.0"),
+    ],
+    [
+      "a resumed draft holding a starter archive read back without its draft state",
+      [legacyStable({ assets: [starterArchive(2)] })],
+      readByIdWithoutDraft,
+      "starter",
+      "v0.2.0",
+      statusUnknown("v0.2.0"),
+    ],
+  ])(
+    "fails an upload to %s since it was selected, before touching its assets",
+    async (_label, seeded, omitDraft, assetState, selectedTag, reason) => {
+      const github = fakeGitHub({ releases: seeded, refs, omitDraft });
+      const store = github.store(fuse);
+      const selected = await run(store.create(stable, undefined));
+      expect(selected).toMatchObject({
+        status: "draft",
+        tag: tag(selectedTag),
+        asset: { state: assetState },
+      });
+      const record = github.release(selectedTag);
+      if (record === undefined) throw new Error("expected the selected draft");
+      const assetsBefore = [...record.assets];
+      if (omitDraft === undefined) record.draft = false;
+      const failure = await Effect.runPromise(Effect.flip(store.upload(selected, archive)));
+      expect(failure.message).toBe(reason);
+      expect(record.assets).toEqual(assetsBefore);
+      expect(mutations(github.requests).filter((request) => request.includes("assets"))).toEqual([]);
+    }
+  );
 
   it("rejects an upload to a draft moved between its legacy and scoped tags, and relists afterwards", async () => {
     const github = fakeGitHub({ releases: [legacyStable({ assets: [starterArchive(2)] })], refs });
