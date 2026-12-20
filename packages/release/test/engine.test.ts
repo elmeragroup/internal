@@ -361,6 +361,61 @@ describe("main release plan execution", () => {
   });
 });
 
+describe("a checked commit whose record lacks its archive", () => {
+  it("refuses to repack a published record and leaves it as it is", async () => {
+    const intent = releaseIntent("0.2.0");
+    const { deps, adapter, outcome } = harness({
+      line: stableLine,
+      seed: [savedRecord(4, intent, { state: "missing" }, "completed")],
+    });
+    const packed: ReleaseIntent[] = [];
+    adapter.pack = (packing) => {
+      packed.push(packing);
+      return packedArchive;
+    };
+    await expect(runMain(commit, deps, adapter)).rejects.toThrow(
+      "Release record @acme/app@v0.2.0 is published without its archive"
+    );
+    expect(packed).toEqual([]);
+    expect(outcome.uploaded).toEqual([]);
+    expect(outcome.published).toEqual([]);
+    expect(outcome.promoted).toEqual([]);
+    expect(outcome.completed).toEqual([]);
+  });
+
+  // A draft that lacks its archive is resumed by packing it again. npm decides whether the rebuild
+  // may be attached: bytes npm already holds from this commit are the release; anything else
+  // would leave a record whose archive npm contradicts. Preparing with npm lacking the version is
+  // the ordinary path the first test of "main release plan execution" covers.
+  it.each([
+    ["these bytes from this commit", { commit, integrity: "sha512-test" }, "attaches"],
+    ["other bytes", { commit, integrity: "sha512-other" }, "refuses"],
+    ["another commit", { commit: newerCommit, integrity: "sha512-test" }, "refuses"],
+  ] as const)(
+    "checks npm before resuming a draft whose version npm holds from %s",
+    async (_label, onNpm, verdict) => {
+      const intent = releaseIntent("0.2.0");
+      const { deps, adapter, outcome } = harness({
+        line: stableLine,
+        seed: [savedRecord(4, intent, { state: "missing" })],
+        registry: { versions: new Map([["0.2.0", onNpm]]), tags: new Map() },
+      });
+      if (verdict === "attaches") {
+        await expect(runMain(commit, deps, adapter)).resolves.toMatchObject({ _tag: "Published" });
+        expect(outcome.uploaded).toEqual([packedArchive]);
+        expect(outcome.completed).toEqual([4]);
+      } else {
+        await expect(runMain(commit, deps, adapter)).rejects.toThrow(
+          "npm 0.2.0 does not match the recorded archive and commit"
+        );
+        expect(outcome.uploaded).toEqual([]);
+        expect(outcome.completed).toEqual([]);
+      }
+      expect(outcome.published).toEqual([]);
+    }
+  );
+});
+
 describe("tested versions on a checked commit", () => {
   it.each([
     [{}, "Tested versions must name at least one package"],

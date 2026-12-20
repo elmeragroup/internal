@@ -67,11 +67,13 @@ export type ListedRelease = Omit<SavedRelease, "status"> & { readonly status: Re
  * - `create` resumes an existing record after the same-intent check, otherwise writes the scoped tag
  *   and a schema-2 draft. It never probes, moves, or creates a legacy tag.
  * - `upload` repairs an interrupted preparation after re-reading the whole record, but never
- *   replaces a recorded archive; `download` refuses an incomplete record; `complete` publishes the
+ *   replaces a recorded archive and never uploads to a record GitHub now reports as published or
+ *   without its status; `download` refuses a record without its archive; `complete` publishes the
  *   draft release and updates the cached record, and the engine calls it only on a record whose
  *   `status` is `draft`. A record is `completed` only when GitHub reports `draft: false`. When a
  *   listing leaves out `draft`, the store reads the release by id, and fails, naming the tag, when
- *   that answer leaves it out too.
+ *   that answer leaves it out too; for a record without its archive, the failure asks the operator
+ *   to check the status on GitHub before choosing a recovery.
  * - `reservedCanaryVersions` lists this package's canary reservations of both tag generations.
  */
 export type ReleaseStore = {
@@ -96,15 +98,31 @@ function assertSameIntent(saved: ReleaseIntent, intended: ReleaseIntent): void {
     throw new Error("Release intent differs from the saved release");
 }
 
-/** `entry`'s record with the status GitHub reported; throws, naming the tag, when it is unknown. */
+/**
+ * `entry`'s record with the status GitHub reported; throws, naming the tag, when it is unknown. A
+ * record holding its archive can be retried. One without it recovers by status, which the
+ * operator reads on GitHub first: a draft reruns its Merge job, a published release takes back its
+ * original archive.
+ */
 function reportedRecord(entry: RecordEntry): SavedRelease {
-  const { status } = entry.release;
+  const { status, asset, intent } = entry.release;
   if (status === "unknown") {
+    const unknown = `GitHub does not report whether release record ${recordTagText(entry.tag)} is a draft`;
     throw new Error(
-      `GitHub does not report whether release record ${recordTagText(entry.tag)} is a draft; retry the recorded release`
+      asset.state === "uploaded"
+        ? `${unknown}; retry the recorded release`
+        : `${unknown}, and it holds no uploaded ${releaseArchiveName}. Check the release on GitHub: rerun the original Merge job for a draft, or attach the original ${releaseArchiveName}, such as npm's tarball of ${intent.version}, to a published release before retrying it`
     );
   }
   return { ...entry.release, status };
+}
+
+/**
+ * The refusal for a published record that lacks its archive. npm may hold the bytes the record was
+ * published from. A rebuild can differ, so only the original archive can restore the record.
+ */
+export function publishedWithoutArchive(record: SavedRelease): string {
+  return `Release record ${recordTagText(record.tag)} is published without its archive. Attach the original ${releaseArchiveName}, such as npm's tarball of ${record.intent.version}, before retrying it`;
 }
 
 /**
@@ -323,8 +341,10 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
   async function upload(release: SavedRelease, bytes: Uint8Array): Promise<SavedRelease> {
     // Revalidate the whole record and its current asset before repairing an interrupted preparation.
     const refreshed = await refreshSelected(release);
-    const current = refreshed.release;
+    // A record published since it was selected never takes an archive, so the status is read again.
+    const current = reportedRecord(refreshed);
     if (current.asset.state === "uploaded") throw new Error("A recorded release archive cannot be replaced");
+    if (current.status === "completed") throw new Error(publishedWithoutArchive(current));
     if (current.asset.state === "starter") {
       await request(`${root}/releases/assets/${String(current.asset.id)}`, { method: "DELETE" });
     }
@@ -344,7 +364,9 @@ export function createReleaseStore(client: GitHubClient, packageName: string): R
   async function download(release: SavedRelease): Promise<Uint8Array> {
     if (release.asset.state !== "uploaded")
       throw new Error(
-        "Release preparation is incomplete; rerun its original Merge job before retrying publication"
+        release.status === "completed"
+          ? publishedWithoutArchive(release)
+          : "Release preparation is incomplete; rerun its original Merge job before retrying publication"
       );
     const response = await request(`${root}/releases/assets/${String(release.asset.id)}`, {
       accept: "application/octet-stream",

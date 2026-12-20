@@ -16,6 +16,7 @@ import type {
   ApiProp,
   ComponentApiArtifact,
 } from "./model.ts";
+import { outputLocationProblems } from "./output-locations.ts";
 
 export type ApiArtifactComponent = {
   readonly slug: string;
@@ -153,6 +154,11 @@ export async function generateApiArtifacts(
   const tsconfigPath = path.resolve(projectRoot, options.tsconfigPath);
   const requests = requestsFor({ ...options, projectRoot });
   if (requests.length === 0) return { components: [], diagnostics: [] };
+  const conflicts = await outputLocationProblems(
+    requests.map((request) => request.outputFile),
+    tsconfigPath
+  );
+  if (conflicts.length > 0) throw new ApiArtifactsError(conflicts);
   const context = openLibraryProject(tsconfigPath, projectRoot);
   const problems: string[] = [];
   let model: readonly ComponentApi[];

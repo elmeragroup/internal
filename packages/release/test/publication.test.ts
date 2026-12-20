@@ -211,23 +211,36 @@ describe("verified publication", () => {
     expect([...registry.versions.keys()]).toEqual(["0.2.0"]);
   });
 
-  it("publishes an older stable retry without moving latest backwards", async () => {
-    const stable: VerifiedRelease = {
-      channel: "stable",
-      version: assertStableReleaseVersion("0.1.9"),
-      commit,
-      archive: release.archive,
-      integrity: release.integrity,
-    };
-    const { registry, publishes, promotions, deps } = publication(stable);
-    registry.versions.set("0.2.0", { commit: newerCommit, integrity: "newer" });
-    registry.tags.set("latest", "0.2.0");
-    await expect(publish(stable, deps)).resolves.toEqual({ kind: "published", archive: "uploaded" });
-    expect(publishes).toEqual([stable.archive]);
-    expect(promotions).toEqual([]);
-    expect(registry.tags.get("latest")).toBe("0.2.0");
-    expect(registry.versions.get(stable.version)).toEqual({ commit, integrity: stable.integrity });
-  });
+  // The second row reads `latest` from before a newer job promoted 0.2.0, while the version list
+  // already shows 0.2.0. The highest stable npm lists keeps `latest`; a read that misses 0.2.0 in
+  // the version list too is beyond what one registry read can tell.
+  it.each([
+    ["0.2.0", "uploads", "uploaded"],
+    ["0.1.0", "uploads", "uploaded"],
+    ["0.1.0", "finds on npm", "already-on-npm"],
+  ] as const)(
+    "publishes an older stable retry without moving latest backwards when latest reads %s and it %s the archive",
+    async (latest, _action, archive) => {
+      const stable: VerifiedRelease = {
+        channel: "stable",
+        version: assertStableReleaseVersion("0.1.9"),
+        commit,
+        archive: release.archive,
+        integrity: release.integrity,
+      };
+      const { registry, publishes, promotions, deps } = publication(stable);
+      registry.versions.set("0.2.0", { commit: newerCommit, integrity: "newer" });
+      registry.tags.set("latest", latest);
+      if (archive === "already-on-npm") {
+        registry.versions.set(stable.version, { commit, integrity: stable.integrity });
+      }
+      await expect(publish(stable, deps)).resolves.toEqual({ kind: "published", archive });
+      expect(publishes).toEqual(archive === "uploaded" ? [stable.archive] : []);
+      expect(promotions).toEqual([]);
+      expect(registry.tags.get("latest")).toBe(latest);
+      expect(registry.versions.get(stable.version)).toEqual({ commit, integrity: stable.integrity });
+    }
+  );
 });
 
 /** npm's asynchronous processing has outlasted four minutes; confirmation must outwait ten. */

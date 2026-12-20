@@ -1,4 +1,15 @@
-import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -177,6 +188,31 @@ export const Compound = { Root: Button };
     expect(props.get("label")).not.toHaveProperty("requires");
   });
 
+  it("keeps a value spelled `__proto__` as its own key of `requires`", async () => {
+    // The compiler rejects `{ size: "__proto__" }` without `aria-label`, as it does for `"icon"`.
+    const root = await fixture(`export type Props =
+  | {
+      /** Size of the button. */
+      size: "__proto__";
+      /** Name of an icon-only button. */
+      "aria-label": string;
+    }
+  | {
+      /** Size of the button. */
+      size: "text";
+      /** Name of an icon-only button. */
+      "aria-label"?: string;
+    };
+export function Button(props: Props) { return props.size; }
+export const Compound = { Root: Button };
+`);
+    const component = (await generateApiArtifacts(options(root))).components[0];
+    const size = component?.parts[0]?.props.find((prop) => prop.name === "size");
+    // Entries, not `toEqual`: an object literal's `__proto__` key sets the prototype instead.
+    expect(Object.entries(size?.requires ?? {})).toEqual([["__proto__", [["aria-label"]]]]);
+    expect(component?.text).toMatch(/"requires": \{\s*"__proto__": \[\s*\[\s*"aria-label"\s*\]\s*\]\s*\}/u);
+  });
+
   it("keeps each arm that admits a value as an alternative, minimal sets only", async () => {
     // Shaped like Carousel's naming (`aria-label` or `aria-labelledby`) and SkeletonReveal's
     // content (`loading` or `data`): every value is admitted by more than one arm.
@@ -261,10 +297,28 @@ export const Compound = { Root: Button };
     expect(component?.text).not.toMatch(/@tsrs|@typescript\//u);
   });
 
-  it("rejects with the typed BackendError when the native compiler binary is missing", async () => {
+  it.each([
+    [
+      "the native compiler binary is missing",
+      (root: string) => {
+        const missingBinary = path.join(root, "missing-tsrs-binary");
+        vi.stubEnv("TSRS_BINARY", missingBinary);
+        return Promise.resolve(["native tsrs binary", missingBinary]);
+      },
+    ],
+    [
+      // Output preflight reads the tsconfig's location before the compiler opens it.
+      "the tsconfig cannot be resolved",
+      async (root: string) => {
+        const config = path.join(root, "tsconfig.json");
+        await rm(config);
+        await symlink("tsconfig.json", config);
+        return ["Could not open TypeScript project", "[ELOOP]"];
+      },
+    ],
+  ] as const)("rejects with the typed BackendError when %s", async (_label, prepare) => {
     const root = await fixture();
-    const missingBinary = path.join(root, "missing-tsrs-binary");
-    vi.stubEnv("TSRS_BINARY", missingBinary);
+    const causes = await prepare(root);
     let failure: unknown;
     try {
       await generateApiArtifacts(options(root));
@@ -273,8 +327,7 @@ export const Compound = { Root: Button };
     }
     expect(failure).toMatchObject({ _tag: "BackendError", filePath: path.join(root, "tsconfig.json") });
     const serialized = JSON.stringify(failure);
-    expect(serialized).toContain("native tsrs binary");
-    expect(serialized).toContain(missingBinary);
+    for (const cause of causes) expect(serialized).toContain(cause);
   });
 
   it("checks without writing and preserves mtimes on unchanged generation", async () => {
@@ -365,6 +418,157 @@ export const Compound = { Root: Button };
       })
     ).rejects.toThrow("tsconfig cannot be an artifact output");
     expect(await readFile(path.join(root, "tsconfig.json"), "utf8")).toBe(original);
+  });
+
+  /** A component of the default fixture named `slug`, writing to `outputFile`. */
+  function component(slug: string, outputFile: string) {
+    return { slug, entryFile: "button.ts", exportNames: ["Button"], outputFile };
+  }
+
+  it.each([
+    [
+      "an output reached through a symlinked parent, in a subdirectory neither has made yet",
+      undefined,
+      [component("button", "docs/new/api.json"), component("other", "mirror/new/api.json")],
+      "the same file",
+    ],
+    [
+      "the tsconfig reached through a symlink to the project root",
+      undefined,
+      [component("other", "alias/tsconfig.json")],
+      "tsconfig cannot be an artifact output",
+    ],
+    [
+      // Writing `generated/api.json` first would create the directory `later` points at.
+      "an output reached through a symlink to a directory that does not exist yet",
+      async (root: string) => {
+        await symlink("generated", path.join(root, "later"));
+      },
+      [component("button", "generated/api.json"), component("other", "later/api.json")],
+      "whose target does not exist",
+    ],
+    [
+      "the file a symlinked tsconfig points at",
+      async (root: string) => {
+        await mkdir(path.join(root, "config"));
+        await rename(path.join(root, "tsconfig.json"), path.join(root, "config/base.json"));
+        await symlink("config/base.json", path.join(root, "tsconfig.json"));
+      },
+      [component("other", "config/base.json")],
+      "tsconfig cannot be an artifact output",
+    ],
+    [
+      // Writing the alias would replace the link while the tsconfig keeps resolving through it.
+      "an output that is a symlink the tsconfig resolves through",
+      async (root: string) => {
+        await mkdir(path.join(root, "config"));
+        await rename(path.join(root, "tsconfig.json"), path.join(root, "config/base.json"));
+        await symlink("base.json", path.join(root, "config/alias.json"));
+        await symlink("config/alias.json", path.join(root, "tsconfig.json"));
+      },
+      [component("other", "config/alias.json")],
+      "is a symlink",
+    ],
+    [
+      // Canonically equivalent: a precomposed é, and e followed by a combining acute accent.
+      "two new outputs whose names are the same Unicode text in different normalization forms",
+      undefined,
+      [component("button", "docs/Caf\u00e9.json"), component("other", "docs/Cafe\u0301.json")],
+      "the same file",
+    ],
+  ] as const)(
+    "rejects %s in either mode before writing anything",
+    async (_label, prepare, components, reason) => {
+      const root = await fixture();
+      await mkdir(path.join(root, "docs"));
+      await symlink("docs", path.join(root, "mirror"));
+      await symlink(".", path.join(root, "alias"));
+      await prepare?.(root);
+      const config = await readFile(path.join(root, "tsconfig.json"), "utf8");
+      const entries = await readdir(root);
+      for (const mode of ["check", "write"] as const) {
+        let failure: unknown;
+        try {
+          await generateApiArtifacts({ ...options(root), components, mode });
+        } catch (error) {
+          failure = error;
+        }
+        expect(failure).toBeInstanceOf(ApiArtifactsError);
+        expect(String(failure)).toContain(reason);
+      }
+      expect(await readFile(path.join(root, "tsconfig.json"), "utf8")).toBe(config);
+      expect(await readdir(root)).toEqual(entries);
+      expect(await readdir(path.join(root, "docs"))).toEqual([]);
+    }
+  );
+
+  it("treats paths that differ only in letter case as one file exactly when the volume does", async () => {
+    const root = await fixture();
+    // `2026` has no letters, so its volume's case handling is read from an ancestor.
+    await mkdir(path.join(root, "docs/2026"), { recursive: true });
+    // The fixture's own volume decides: macOS volumes usually ignore case, Linux ones do not.
+    const folds = await stat(path.join(root, "TSCONFIG.json")).then(
+      () => true,
+      () => false
+    );
+    const config = await readFile(path.join(root, "tsconfig.json"), "utf8");
+    for (const outputs of [
+      [component("button", "docs/api.json"), component("other", "DOCS/API.json")],
+      [component("button", "docs/2026/api.json"), component("other", "docs/2026/API.json")],
+      // Full case folding, as case-insensitive APFS applies it: `ß` folds to `ss`.
+      [component("button", "docs/stra\u00dfe.json"), component("other", "docs/STRASSE.json")],
+    ]) {
+      const generation = generateApiArtifacts({ ...options(root), components: outputs });
+      if (folds) {
+        await expect(generation).rejects.toThrow("the same file");
+      } else {
+        for (const generated of (await generation).components) {
+          expect(await readFile(generated.outputFile, "utf8")).toBe(generated.text);
+        }
+      }
+    }
+    if (folds) expect(await readdir(path.join(root, "docs"))).toEqual(["2026"]);
+    // Case folding leaves the dotless `ı` its own letter, so every volume keeps `kır` and `kir` apart.
+    await generateApiArtifacts({
+      ...options(root),
+      components: [component("button", "docs/k\u0131r.json"), component("other", "docs/kir.json")],
+    });
+    expect(await readdir(path.join(root, "docs"))).toEqual(
+      expect.arrayContaining(["k\u0131r.json", "kir.json"])
+    );
+    // A spelling is the tsconfig exactly when the volume opens the tsconfig's file under it, as a
+    // case-insensitive APFS volume does for the long s of `tſconfig.json`.
+    const configFile = await stat(path.join(root, "tsconfig.json"));
+    for (const spelling of ["TSCONFIG.json", "t\u017fconfig.json"]) {
+      const aliases = await stat(path.join(root, spelling)).then(
+        (entry) => entry.ino === configFile.ino,
+        () => false
+      );
+      const generation = generateApiArtifacts({
+        ...options(root),
+        components: [component("other", spelling)],
+      });
+      if (aliases) await expect(generation).rejects.toThrow("tsconfig cannot be an artifact output");
+      else expect((await generation).components).toHaveLength(1);
+    }
+    expect(await readFile(path.join(root, "tsconfig.json"), "utf8")).toBe(config);
+  });
+
+  it("writes into an existing directory it may search and write but not list", async () => {
+    const root = await fixture();
+    const docs = path.join(root, "docs");
+    await mkdir(docs);
+    await chmod(docs, 0o300);
+    try {
+      const generated = await generateApiArtifacts({
+        ...options(root),
+        components: [component("button", "docs/api.json")],
+      });
+      const [written] = generated.components;
+      expect(await readFile(path.join(docs, "api.json"), "utf8")).toBe(written?.text);
+    } finally {
+      await chmod(docs, 0o700);
+    }
   });
 
   it("selects only documented props from the named dependency", async () => {

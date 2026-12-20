@@ -194,11 +194,26 @@ function descendantStableSupersedes(
 const npmStagePlaceholder = "0.0.0-stage";
 
 /**
- * Whether a stable moves `latest`. An older stable on `latest` yields to a newer stable. A legacy
- * canary yields to a stable at or past its base. npm's staged-publishing placeholder yields to any
- * stable. Any other version on `latest` is one this engine never cuts, so planning fails closed.
+ * Whether a stable moves `latest`: it outranks the version `latest` holds, and no stable npm lists
+ * is newer. The second condition keeps a retry from moving `latest` back when its read of the tag
+ * predates a newer job's promotion but its version list already shows that newer stable; a read
+ * whose version list also predates it cannot tell, and this decision does not claim to.
  */
 function stableTakesLatest(release: StableIntent, registry: Registry): boolean {
+  const highest = highestStableVersion(registry);
+  return (
+    stableOutranksLatest(release, registry) &&
+    (highest === undefined || compareStableVersions(release.version, highest) >= 0)
+  );
+}
+
+/**
+ * Whether a stable outranks the version on `latest`. An older stable on `latest` yields to a newer
+ * stable. A legacy canary yields to a stable at or past its base. npm's staged-publishing
+ * placeholder yields to any stable. Any other version on `latest` is one this engine never cuts, so
+ * planning fails closed.
+ */
+function stableOutranksLatest(release: StableIntent, registry: Registry): boolean {
   const current = registry.tags.get(distTagFor(release.channel));
   if (current === undefined) return true;
   if (current === release.version) return false;
